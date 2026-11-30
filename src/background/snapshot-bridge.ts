@@ -6,7 +6,7 @@ import {
   validateSettings,
   visualArchiveVersion,
   type Settings,
-} from "../shared/monitoring/contracts";
+} from "../../packages/monitoring-agent/src/shared/monitoring/contracts";
 import {
   archiveTabKey,
   snapshotDeliveries,
@@ -15,15 +15,15 @@ import {
   type SnapshotOutcome,
   type SnapshotTabContext,
 } from "../shared/monitoring/snapshot-delivery";
-import { archiveDocument } from "../shared/monitoring/archive-document";
+import { archiveDocument } from "../../packages/monitoring-agent/src/shared/monitoring/archive-document";
 import {
   discardArchiveStage,
   replayArchiveScope,
-} from "../shared/monitoring/archive-stage";
-import { fullArchiveVersion } from "../shared/monitoring/full-archive";
+} from "../../packages/monitoring-agent/src/shared/monitoring/archive-stage";
+import { fullArchiveVersion } from "../../packages/monitoring-agent/src/shared/monitoring/full-archive";
 import { closeArchiveLauncher, loadArchiveTab } from "./archive-tab";
 import { prepareFullReplay } from "./full-archive-replay";
-import { agentFetch } from "./monitoring-request";
+import { agentFetch } from "../../packages/monitoring-agent/src/background/monitoring-request";
 
 const queue = "agents/snapshot-commands/";
 const wakeAlarm = "burbot-snapshot-bridge";

@@ -1,11 +1,18 @@
 import { build, context } from "esbuild";
-import { cp, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = resolve(root, "dist");
 const watching = process.argv.includes("--watch");
+const monitoringAgent = "packages/monitoring-agent";
+const monitoringCapture = monitoringAgent + "/src/content/monitoring-capture.ts";
+const monitoringTab = monitoringAgent + "/public/monitoring-tab.html";
+
+await access(resolve(root, monitoringCapture)).catch(() => {
+  throw new Error("Initialize packages/monitoring-agent with git submodule update --init --recursive.");
+});
 
 const common = {
   absWorkingDir: root,
@@ -27,6 +34,7 @@ const common = {
 const configs = [
   {
     ...common,
+    metafile: true,
     entryPoints: {
       background: "src/background/index.ts",
       content: "src/content/index.ts",
@@ -48,12 +56,13 @@ const configs = [
   },
   {
     ...common,
+    metafile: true,
     entryPoints: {
       core: "src/shared/domain/core.js",
       picker: "src/content/picker.ts",
       "selector-highlights": "src/content/selector-highlights.ts",
       "import-review-highlights": "src/content/import-review-highlights.ts",
-      "monitoring-capture": "src/content/monitoring-capture.ts",
+      "monitoring-capture": monitoringCapture,
       "archive-launch": "src/background/archive-launch.ts",
       "evidence-locator": "src/content/evidence-locator.ts",
     },
@@ -63,6 +72,7 @@ const configs = [
 async function writeStaticFiles() {
   await mkdir(dist, { recursive: true });
   await cp(resolve(root, "public"), dist, { recursive: true });
+  await cp(resolve(root, monitoringTab), resolve(dist, "monitoring-tab.html"));
   await cp(resolve(root, "manifest.json"), resolve(dist, "manifest.json"));
   await cp(
     resolve(root, "src/sidepanel/styles.css"),
@@ -110,5 +120,12 @@ if (watching) {
   await writeFile(
     resolve(root, ".build/pages-meta.json"),
     JSON.stringify(results[1].metafile),
+  );
+  await writeFile(
+    resolve(root, ".build/monitoring-meta.json"),
+    JSON.stringify({
+      background: results[0].metafile.outputs["dist/background.js"],
+      capture: results[2].metafile.outputs["dist/monitoring-capture.js"],
+    }),
   );
 }

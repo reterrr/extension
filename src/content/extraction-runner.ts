@@ -12,17 +12,17 @@ import {
   evaluateSelectorVersion,
   readTextBetween,
   type SelectorRuntime,
-} from "./selector-resolver";
+} from "../../packages/monitoring-agent/src/content/selector-resolver";
 import type {
   ExtractionSpec as SelectorExtractionSpec,
   SelectorLocator,
-} from "../shared/types/selectors";
+} from "../../packages/monitoring-agent/src/shared/types/selectors";
 export {
   evaluateLocator,
   evaluatePart,
   evaluateRecipe,
   evaluateSelectorVersion,
-} from "./selector-resolver";
+} from "../../packages/monitoring-agent/src/content/selector-resolver";
 
 export interface ExtractionRuntime {
   pageUrl: string;

@@ -1,6 +1,6 @@
 import { ensureGeographyCatalog } from "./geographyCatalog";
 import { renderSelectorTreeEditor } from "./selectorTreeEditor";
-import { validateSelectorTree } from "../shared/selectors/validation.js";
+import { validateSelectorTree } from "../../packages/monitoring-agent/src/shared/selectors/validation.js";
 import { readWorkspaceState } from "./workspaceData";
 import {
   createCapturedExtractionInput,

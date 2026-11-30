@@ -5,7 +5,7 @@ import type {
   FileSignatureRequirement,
 } from "../fileMetadata";
 import type { SourceFileType } from "./source";
-import type { StoredSelectorEvaluation } from "./selectors";
+import type { StoredSelectorEvaluation } from "../../../packages/monitoring-agent/src/shared/types/selectors";
 
 /**
  * Compatibility projection consumed by the existing workspace UI/domain engine.

@@ -15,7 +15,7 @@ import {
   validateSelectorEvaluation,
   validateSelectorTree,
   validateSelectorTransition,
-} from "../src/shared/selectors/validation.js";
+} from "../packages/monitoring-agent/src/shared/selectors/validation.js";
 import {
   writeSelectorTrees,
   readSelectorTree,

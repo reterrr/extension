@@ -1,7 +1,7 @@
 import { newSelectorUuid } from "../shared/selectors/uuid.js";
 import type { ElementExtractionSpec } from "../shared/types/extraction";
-import type { ExtractionSpec, SelectorLocator, SelectorVersion } from "../shared/types/selectors";
-import { captureTextQuote, createDOMSelectorRuntime } from "./selector-resolver";
+import type { ExtractionSpec, SelectorLocator, SelectorVersion } from "../../packages/monitoring-agent/src/shared/types/selectors";
+import { captureTextQuote, createDOMSelectorRuntime } from "../../packages/monitoring-agent/src/content/selector-resolver";
 
 export interface DurableSelectorSet {
   primary: string;

@@ -1,4 +1,4 @@
-import { installMonitoringAgent } from "./monitoring";
+import { installMonitoringAgent } from "../../packages/monitoring-agent/src/background/monitoring";
 import { installSnapshotBridge } from "./snapshot-bridge";
 import { installContinuousSync, wakeAfterCommit } from "./continuous-sync";
 import { commitSummary } from "../shared/commits/summary";

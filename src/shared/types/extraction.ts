@@ -1,4 +1,4 @@
-import type { SelectorTree, SelectorVersion, SelectorEvaluationResult } from "./selectors";
+import type { SelectorTree, SelectorVersion, SelectorEvaluationResult } from "../../../packages/monitoring-agent/src/shared/types/selectors";
 
 export type ExtractionRuleId = string | number;
 export type RuntimeExtractionRuleId = string;

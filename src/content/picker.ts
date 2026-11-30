@@ -5,7 +5,7 @@ import {
   type DurableSelectorSet,
 } from "./durable-selector";
 import { runExtractionRules } from "./extraction-runner";
-import { createDOMSelectorRuntime } from "./selector-resolver";
+import { createDOMSelectorRuntime } from "../../packages/monitoring-agent/src/content/selector-resolver";
 import { readSelectionFromDocument } from "./selection-fallback";
 import {
   isPickerRequest,

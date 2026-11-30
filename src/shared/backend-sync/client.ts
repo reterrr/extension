@@ -1,4 +1,4 @@
-import { configuredOrigin } from "../monitoring/contracts";
+import { configuredOrigin } from "../../../packages/monitoring-agent/src/shared/monitoring/contracts";
 import { selectorTreeDTO } from "../selectors/dto";
 import type {
   LegacyStorageState,

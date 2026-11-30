@@ -7,7 +7,7 @@ import {
   visualArchiveAccess,
   type AgentStatus,
   type Settings,
-} from "../shared/monitoring/contracts";
+} from "../../packages/monitoring-agent/src/shared/monitoring/contracts";
 
 const defaults: Settings = {
   enabled: false,

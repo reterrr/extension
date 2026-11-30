@@ -5,7 +5,7 @@ import {
 import {
   replayArchiveScope,
   stagedArchiveBlob,
-} from "../shared/monitoring/archive-stage";
+} from "../../packages/monitoring-agent/src/shared/monitoring/archive-stage";
 
 async function launch() {
   const id = location.hash.slice(1);

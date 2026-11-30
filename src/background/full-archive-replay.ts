@@ -3,19 +3,19 @@ import {
   archiveBase64,
   archiveDocument,
   archiveMediaTypes,
-} from "../shared/monitoring/archive-document";
+} from "../../packages/monitoring-agent/src/shared/monitoring/archive-document";
 import {
   discardArchiveStage,
   pruneArchiveStages,
   replayArchiveScope,
   stagedArchiveBlob,
   writeArchiveChunk,
-} from "../shared/monitoring/archive-stage";
-import { archiveSVG } from "../shared/monitoring/archive-svg";
+} from "../../packages/monitoring-agent/src/shared/monitoring/archive-stage";
+import { archiveSVG } from "../../packages/monitoring-agent/src/shared/monitoring/archive-svg";
 import {
   maxVisualArchiveBytes,
   type Settings,
-} from "../shared/monitoring/contracts";
+} from "../../packages/monitoring-agent/src/shared/monitoring/contracts";
 import {
   archiveDigest,
   archiveEntries,
@@ -29,8 +29,8 @@ import {
   type ArchiveObject,
   type ArchiveResource,
   type FullArchiveManifest,
-} from "../shared/monitoring/full-archive";
-import { agentFetch } from "./monitoring-request";
+} from "../../packages/monitoring-agent/src/shared/monitoring/full-archive";
+import { agentFetch } from "../../packages/monitoring-agent/src/background/monitoring-request";
 
 const maxReplayBytes = 768 * 1024 * 1024;
 const maxStylesheetBytes = 16 * 1024 * 1024;
