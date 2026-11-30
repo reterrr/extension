@@ -1,11 +1,8 @@
 import {
   maxSnapshotBytes,
   maxVisualArchiveBytes,
-  settingsKey,
   sha256,
-  validateSettings,
   visualArchiveVersion,
-  type Settings,
 } from "../../packages/monitoring-agent/src/shared/monitoring/contracts";
 import {
   archiveTabKey,
@@ -15,6 +12,15 @@ import {
   type SnapshotOutcome,
   type SnapshotTabContext,
 } from "../shared/monitoring/snapshot-delivery";
+import {
+  snapshotViewerSettingsKey,
+  snapshotViewerStatusKey,
+  validateViewerSettings,
+  viewerFetch,
+  type SnapshotViewerSettings,
+  type SnapshotViewerStatus,
+  type ViewerIdentity,
+} from "../shared/monitoring/snapshot-viewer";
 import { archiveDocument } from "../../packages/monitoring-agent/src/shared/monitoring/archive-document";
 import {
   discardArchiveStage,
@@ -23,9 +29,7 @@ import {
 import { fullArchiveVersion } from "../../packages/monitoring-agent/src/shared/monitoring/full-archive";
 import { closeArchiveLauncher, loadArchiveTab } from "./archive-tab";
 import { prepareFullReplay } from "./full-archive-replay";
-import { agentFetch } from "../../packages/monitoring-agent/src/background/monitoring-request";
 
-const queue = "agents/snapshot-commands/";
 const wakeAlarm = "burbot-snapshot-bridge";
 const pollInterval = 2_000;
 const timeout = 12_000;
@@ -52,6 +56,47 @@ const artifactErrors = new Set([
 ]);
 
 class SnapshotError extends Error {}
+
+class ViewerAuthorizationError extends Error {
+  constructor(readonly state: "unauthorized" | "forbidden") {
+    super(state);
+  }
+}
+
+async function checkAuthorization(response: Response, viewerEndpoint: boolean) {
+  if (response.status === 401)
+    throw new ViewerAuthorizationError("unauthorized");
+  if (response.status === 403) {
+    const body = viewerEndpoint
+      ? null
+      : await response.json().catch(() => null);
+    if (viewerEndpoint || body?.detail?.code === "AGENT_CAPABILITY_REQUIRED")
+      throw new ViewerAuthorizationError("forbidden");
+  }
+}
+
+async function identify(
+  settings: SnapshotViewerSettings,
+  signal: AbortSignal,
+): Promise<ViewerIdentity> {
+  const response = await viewerFetch(settings, "viewer", {
+    method: "GET",
+    signal,
+    timeout,
+  });
+  await checkAuthorization(response, true);
+  if (!response.ok) throw new Error("Snapshot Viewer unavailable");
+  const viewer = (await response.json()) as ViewerIdentity | null;
+  if (
+    typeof viewer?.agentId !== "string" ||
+    !uuid.test(viewer.agentId) ||
+    typeof viewer.name !== "string" ||
+    !viewer.name.trim() ||
+    viewer.name.length > 300
+  )
+    throw new Error("Invalid Snapshot Viewer");
+  return viewer;
+}
 
 function claimed(value: unknown): ClaimedCommand | null {
   if (!value || typeof value !== "object") return null;
@@ -146,7 +191,7 @@ function failure(error: unknown): SnapshotOutcome {
 }
 
 async function openCommand(
-  settings: Settings,
+  settings: SnapshotViewerSettings,
   command: ClaimedCommand,
   scope: string,
   signal: AbortSignal,
@@ -187,7 +232,6 @@ async function openCommand(
     expiresAt: Date.parse(command.expiresAt),
   };
   const full = command.archiveVersion === fullArchiveVersion;
-  const endpoint = queue + id;
   const deadline = AbortSignal.any([
     signal,
     AbortSignal.timeout(Math.max(0, record.expiresAt - Date.now())),
@@ -200,11 +244,11 @@ async function openCommand(
   let format: SnapshotTabContext["format"];
   try {
     if (full) {
-      await prepareFullReplay(settings, endpoint, id, deadline);
+      await prepareFullReplay(settings, id, deadline);
       html = null;
       format = fullArchiveVersion;
     } else {
-      const response = await agentFetch(settings, endpoint + "/artifact", {
+      const response = await viewerFetch(settings, id + "/artifact", {
         method: "GET",
         signal: deadline,
         timeout,
@@ -262,71 +306,148 @@ async function openCommand(
   return outcome;
 }
 
-export async function pollSnapshotCommands(
-  settings: Settings,
+async function pollSnapshotCommands(
+  settings: SnapshotViewerSettings,
+  scope: string,
+  viewer: ViewerIdentity,
   signal: AbortSignal,
 ) {
-  const response = await agentFetch(settings, queue + "claim", {
-    signal,
-    timeout,
-  });
-  if (!response.ok || response.status === 204) return;
+  const response = await viewerFetch(settings, "claim", { signal, timeout });
+  await checkAuthorization(response, true);
+  if (response.status === 204) return;
+  if (!response.ok) throw new Error("Snapshot Viewer unavailable");
   const command = claimed(await response.json());
-  if (!command) return;
+  if (!command || command.targetAgentId !== viewer.agentId)
+    throw new Error("Invalid Snapshot Viewer command");
   await snapshotDeliveries.prune(Date.now());
-  const scope = await sha256(
-    new TextEncoder().encode(settings.apiOrigin + "\n" + settings.agentToken),
-  );
   const result = await openCommand(settings, command, scope, signal);
-  if (result && Date.parse(command.expiresAt) > Date.now())
-    await agentFetch(settings, queue + command.commandId + "/ack", {
+  if (result && Date.parse(command.expiresAt) > Date.now()) {
+    const ack = await viewerFetch(settings, command.commandId + "/ack", {
       body: result,
       signal,
       timeout,
     });
+    await checkAuthorization(ack, false);
+    if (ack.status >= 500)
+      throw new Error("Snapshot acknowledgement unavailable");
+  }
 }
 
 export function installSnapshotBridge() {
   if (!browser.alarms) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let current: AbortController | undefined;
+  let session: { scope: string; viewer: ViewerIdentity } | undefined;
+  let failures = 0;
+  let alarmArmed = false;
 
   async function tick() {
     if (current) return;
     const run = new AbortController();
     current = run;
-    let enabled = false;
+    let active = false;
+    let previous: SnapshotViewerStatus | undefined;
+    let scope: string | undefined;
+    const status = (
+      state: SnapshotViewerStatus["state"],
+      viewer?: ViewerIdentity,
+    ) => {
+      if (
+        run.signal.aborted ||
+        (previous?.state === state &&
+          previous?.scope === scope &&
+          previous?.viewer?.agentId === viewer?.agentId &&
+          previous?.viewer?.name === viewer?.name)
+      )
+        return Promise.resolve();
+      return browser.storage.local.set({
+        [snapshotViewerStatusKey]: {
+          state,
+          scope,
+          viewer,
+        } satisfies SnapshotViewerStatus,
+      });
+    };
     try {
-      const stored = (await browser.storage.local.get(settingsKey))[
-        settingsKey
-      ] as Settings | undefined;
-      enabled = stored?.enabled === true;
-      if (enabled && stored)
-        await pollSnapshotCommands(validateSettings(stored), run.signal);
-    } catch {
-      // Temporary transport failures keep the polling loop and the local delivery journal intact.
+      const saved = await browser.storage.local.get([
+        snapshotViewerSettingsKey,
+        snapshotViewerStatusKey,
+      ]);
+      previous = saved[snapshotViewerStatusKey];
+      const stored = saved[snapshotViewerSettingsKey] as
+        SnapshotViewerSettings | undefined;
+      if (stored?.enabled !== true) {
+        await status("disabled");
+        return;
+      }
+      let settings: SnapshotViewerSettings;
+      try {
+        settings = validateViewerSettings(stored);
+      } catch {
+        await status("invalid_settings");
+        return;
+      }
+      scope = await sha256(
+        new TextEncoder().encode(
+          settings.apiOrigin + "\n" + settings.viewerToken,
+        ),
+      );
+      if (
+        previous?.scope === scope &&
+        (previous.state === "unauthorized" || previous.state === "forbidden")
+      )
+        return;
+      active = true;
+      if (!alarmArmed) {
+        browser.alarms.create(wakeAlarm, { periodInMinutes: 0.5 });
+        alarmArmed = true;
+      }
+      run.signal.throwIfAborted();
+      if (session?.scope !== scope)
+        session = { scope, viewer: await identify(settings, run.signal) };
+      await pollSnapshotCommands(settings, scope, session.viewer, run.signal);
+      failures = 0;
+      await status("connected", session.viewer);
+    } catch (error) {
+      if (error instanceof ViewerAuthorizationError) {
+        active = false;
+        session = undefined;
+        await status(error.state);
+      } else if (active && !run.signal.aborted) {
+        failures++;
+        await status("unavailable");
+      }
     } finally {
       current = undefined;
-      if (enabled || run.signal.aborted)
-        schedule(run.signal.aborted ? 0 : pollInterval);
-      else await browser.alarms.clear(wakeAlarm);
+      if (run.signal.aborted) schedule();
+      else if (active)
+        schedule(Math.min(30_000, pollInterval * 2 ** Math.min(failures, 4)));
+      else {
+        session = undefined;
+        alarmArmed = false;
+        await browser.alarms.clear(wakeAlarm);
+      }
     }
   }
 
   function schedule(delay = 0) {
     clearTimeout(timer);
-    timer = setTimeout(() => void tick(), delay);
+    timer = setTimeout(() => void tick().catch(() => undefined), delay);
   }
 
   function start() {
-    // The alarm also wakes Firefox's non-persistent background after suspension.
-    browser.alarms.create(wakeAlarm, { periodInMinutes: 0.5 });
+    failures = 0;
     if (current) current.abort();
     else schedule();
   }
 
   browser.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes[settingsKey]) start();
+    if (
+      area === "local" &&
+      (changes[snapshotViewerSettingsKey] ||
+        changes[snapshotViewerStatusKey]?.newValue?.state === "connecting")
+    )
+      start();
   });
   browser.alarms.onAlarm.addListener(({ name }) => {
     if (name === wakeAlarm) schedule();

@@ -1,4 +1,3 @@
-import { installMonitoringAgent } from "../../packages/monitoring-agent/src/background/monitoring";
 import { installSnapshotBridge } from "./snapshot-bridge";
 import { installContinuousSync, wakeAfterCommit } from "./continuous-sync";
 import { commitSummary } from "../shared/commits/summary";
@@ -1624,6 +1623,7 @@ browser.runtime.onMessage.addListener((message: unknown, sender) => {
   );
 });
 
-installMonitoringAgent();
+// Retire the periodic alarm left by desktop builds that executed jobs.
+void browser.alarms.clear("burbot-monitoring").catch(() => undefined);
 installSnapshotBridge();
 installContinuousSync();

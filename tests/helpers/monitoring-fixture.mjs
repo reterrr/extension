@@ -1,13 +1,10 @@
 // Read a claimed job and fixture HTML from stdin, then return a real addon capture.
-import { resolve } from "node:path";
-import { launch } from "../firefox.cjs";
+import { workerFirefox } from "./monitoring-worker.mjs";
 
 let input = "";
 for await (const chunk of process.stdin.setEncoding("utf8")) input += chunk;
 const { job, html } = JSON.parse(input);
-const firefox = await launch({
-  sourceDir: resolve(import.meta.dirname, "../../dist"),
-});
+const firefox = await workerFirefox();
 let capture;
 try {
   await firefox.page.route(job.url, (route) =>
