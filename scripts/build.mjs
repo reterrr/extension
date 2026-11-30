@@ -7,11 +7,13 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = resolve(root, "dist");
 const watching = process.argv.includes("--watch");
 const monitoringAgent = "packages/monitoring-agent";
-const monitoringCapture = monitoringAgent + "/src/content/monitoring-capture.ts";
-const monitoringTab = monitoringAgent + "/public/monitoring-tab.html";
 
-await access(resolve(root, monitoringCapture)).catch(() => {
-  throw new Error("Initialize packages/monitoring-agent with git submodule update --init --recursive.");
+await access(
+  resolve(root, monitoringAgent, "src/content/selector-resolver.ts"),
+).catch(() => {
+  throw new Error(
+    "Initialize packages/monitoring-agent with git submodule update --init --recursive.",
+  );
 });
 
 const common = {
@@ -62,7 +64,6 @@ const configs = [
       picker: "src/content/picker.ts",
       "selector-highlights": "src/content/selector-highlights.ts",
       "import-review-highlights": "src/content/import-review-highlights.ts",
-      "monitoring-capture": monitoringCapture,
       "archive-launch": "src/background/archive-launch.ts",
       "evidence-locator": "src/content/evidence-locator.ts",
     },
@@ -72,7 +73,6 @@ const configs = [
 async function writeStaticFiles() {
   await mkdir(dist, { recursive: true });
   await cp(resolve(root, "public"), dist, { recursive: true });
-  await cp(resolve(root, monitoringTab), resolve(dist, "monitoring-tab.html"));
   await cp(resolve(root, "manifest.json"), resolve(dist, "manifest.json"));
   await cp(
     resolve(root, "src/sidepanel/styles.css"),
@@ -123,9 +123,8 @@ if (watching) {
   );
   await writeFile(
     resolve(root, ".build/monitoring-meta.json"),
-    JSON.stringify({
-      background: results[0].metafile.outputs["dist/background.js"],
-      capture: results[2].metafile.outputs["dist/monitoring-capture.js"],
-    }),
+    JSON.stringify(
+      Object.assign({}, ...results.map(({ metafile }) => metafile.outputs)),
+    ),
   );
 }

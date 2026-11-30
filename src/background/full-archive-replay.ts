@@ -12,10 +12,7 @@ import {
   writeArchiveChunk,
 } from "../../packages/monitoring-agent/src/shared/monitoring/archive-stage";
 import { archiveSVG } from "../../packages/monitoring-agent/src/shared/monitoring/archive-svg";
-import {
-  maxVisualArchiveBytes,
-  type Settings,
-} from "../../packages/monitoring-agent/src/shared/monitoring/contracts";
+import { maxVisualArchiveBytes } from "../../packages/monitoring-agent/src/shared/monitoring/contracts";
 import {
   archiveDigest,
   archiveEntries,
@@ -30,7 +27,10 @@ import {
   type ArchiveResource,
   type FullArchiveManifest,
 } from "../../packages/monitoring-agent/src/shared/monitoring/full-archive";
-import { agentFetch } from "../../packages/monitoring-agent/src/background/monitoring-request";
+import {
+  viewerFetch,
+  type SnapshotViewerSettings,
+} from "../shared/monitoring/snapshot-viewer";
 
 const maxReplayBytes = 768 * 1024 * 1024;
 const maxStylesheetBytes = 16 * 1024 * 1024;
@@ -100,7 +100,7 @@ function manifestValue(value: unknown): FullArchiveManifest {
 }
 
 async function download(
-  settings: Settings,
+  settings: SnapshotViewerSettings,
   path: string,
   scope: string,
   id: string,
@@ -108,7 +108,7 @@ async function download(
   signal: AbortSignal,
   expected?: ArchiveObject,
 ) {
-  const response = await agentFetch(settings, path, { method: "GET", signal });
+  const response = await viewerFetch(settings, path, { method: "GET", signal });
   const size = Number(response.headers.get("X-Burbot-Snapshot-Size"));
   const digest = response.headers.get("X-Burbot-Snapshot-SHA256") ?? "";
   if (
@@ -201,8 +201,7 @@ async function stylesheetText(blob: Blob) {
 }
 
 export async function prepareFullReplay(
-  settings: Settings,
-  endpoint: string,
+  settings: SnapshotViewerSettings,
   commandId: string,
   signal: AbortSignal,
 ) {
@@ -210,7 +209,7 @@ export async function prepareFullReplay(
   await pruneArchiveStages().catch(() => undefined);
   const manifestBlob = await download(
     settings,
-    endpoint + "/archive-manifest",
+    commandId + "/archive-manifest",
     scope,
     "manifest",
     maxArchiveManifestBytes,
@@ -219,7 +218,7 @@ export async function prepareFullReplay(
   const manifest = manifestValue(JSON.parse(await manifestBlob.text()));
   const document = await download(
     settings,
-    endpoint + "/archive-objects/" + manifest.document.sha256,
+    commandId + "/archive-objects/" + manifest.document.sha256,
     scope,
     "markup",
     maxVisualArchiveBytes,
@@ -248,7 +247,7 @@ export async function prepareFullReplay(
           continue;
         const css = await download(
           settings,
-          endpoint + "/archive-objects/" + digest,
+          commandId + "/archive-objects/" + digest,
           scope,
           "wire",
           maxArchiveCssBytes,
@@ -269,7 +268,7 @@ export async function prepareFullReplay(
     if (!token) {
       const blob = await download(
         settings,
-        endpoint + "/archive-objects/" + digest,
+        commandId + "/archive-objects/" + digest,
         scope,
         "wire",
         maxArchiveResourceBytes,

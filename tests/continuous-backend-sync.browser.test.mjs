@@ -178,7 +178,7 @@ async function editNote(page, objectId, value) {
 }
 
 test(
-  "Firefox automatically delivers approved SQLite commits to PostgreSQL across interruption",
+  "Firefox delivers approved SQLite commits across interruption with Snapshot Viewer disabled",
   {
     timeout: 150_000,
     skip:
@@ -228,6 +228,7 @@ test(
     await firefox.storage(
       `browser.storage.local.set(${JSON.stringify({
         [settingsKey]: { origin, token, syncApprovedCommits: false },
+        burbotSnapshotViewerSettings: { enabled: false, apiOrigin: origin, viewerToken: "" },
       })})`,
     );
     let options = await optionsPage(firefox);

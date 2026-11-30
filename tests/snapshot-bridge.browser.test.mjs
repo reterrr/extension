@@ -1,15 +1,22 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
-import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { launch, until } from "./firefox.cjs";
+import { workerFirefox } from "./helpers/monitoring-worker.mjs";
 
 const token = "t".repeat(43);
+const workerToken = "w".repeat(43);
+const viewer = { agentId: randomUUID(), name: "Desktop Firefox fixture" };
 const visualVersion = "visual-html-1";
 const fullVersion = "full-resource-1";
 const queue = "/monitoring/agents/snapshot-commands/";
 const sourceUrl = "http://example.org/archive-fixture/page";
+const statusExpression =
+  "browser.storage.local.get('burbotSnapshotViewerStatus').then(x=>x.burbotSnapshotViewerStatus)";
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQyZgEAAHSAR9ziBBNAAAAAElFTkSuQmCC",
@@ -28,6 +35,14 @@ async function install(t) {
 }
 
 function configure(firefox, settings) {
+  return firefox.storage(
+    `browser.storage.local.set(${JSON.stringify({
+      burbotSnapshotViewerSettings: settings,
+    })})`,
+  );
+}
+
+function configureWorker(firefox, settings) {
   return firefox.storage(
     `browser.storage.local.set(${JSON.stringify({
       burbotMonitoringSettings: settings,
@@ -60,7 +75,7 @@ async function body(req) {
 function command() {
   return {
     commandId: randomUUID(),
-    targetAgentId: randomUUID(),
+    targetAgentId: viewer.agentId,
     action: "open_snapshot",
     state: "claimed",
     sourceId: 57,
@@ -131,6 +146,86 @@ async function assertIsolated(firefox, url) {
 }
 
 test(
+  "Desktop Firefox uses its own viewer credential and suspends polling on disable or authorization failure",
+  { timeout: 60_000 },
+  async (t) => {
+    const calls = [];
+    let revoked = false;
+    const { origin } = await listen(t, (req, res) => {
+      calls.push(req.url);
+      if (req.headers.authorization === "Bearer " + workerToken)
+        return res.writeHead(403).end();
+      if (revoked) return res.writeHead(401).end();
+      if (req.url === queue + "viewer") return json(res, viewer);
+      if (req.url === queue + "claim") return res.writeHead(204).end();
+      return res.writeHead(404).end();
+    });
+    const profileDir = await mkdtemp(join(tmpdir(), "burbot-viewer-profile-"));
+    const start = () => launch({ sourceDir: resolve("dist"), profileDir });
+    let firefox = await start();
+    t.after(async () => {
+      await firefox?.close();
+      await rm(profileDir, { recursive: true, force: true });
+    });
+    const legacy = {
+      enabled: true,
+      apiOrigin: origin,
+      storageOrigin: origin,
+      agentToken: workerToken,
+      allowedOrigins: ["https://example.org"],
+    };
+    await configureWorker(firefox, legacy);
+    const settings = { enabled: true, apiOrigin: origin, viewerToken: token };
+    const waitState = (state) =>
+      until(async () => {
+        const current = await firefox.storage(statusExpression);
+        return current?.state === state && current;
+      }, state);
+    const expectQuiet = async () => {
+      const count = calls.length;
+      await new Promise((resolve) => setTimeout(resolve, 2_300));
+      assert.equal(calls.length, count);
+    };
+    const alarms = () =>
+      firefox.storage("browser.alarms.getAll().then(x=>x.map(a=>a.name))");
+    const restart = async () => {
+      await firefox.close();
+      firefox = undefined;
+      firefox = await start();
+    };
+
+    await restart();
+    await waitState("disabled");
+    await expectQuiet();
+    assert.deepEqual(calls, []);
+    assert.ok(!(await alarms()).includes("burbot-monitoring"));
+
+    await configure(firefox, { ...settings, viewerToken: workerToken });
+    await waitState("forbidden");
+    await expectQuiet();
+    assert.deepEqual(calls, [queue + "viewer"]);
+    assert.ok(!(await alarms()).includes("burbot-snapshot-bridge"));
+    await configure(firefox, settings);
+    assert.deepEqual((await waitState("connected")).viewer, viewer);
+    assert.ok((await alarms()).includes("burbot-snapshot-bridge"));
+
+    await configure(firefox, { ...settings, enabled: false });
+    await waitState("disabled");
+    await expectQuiet();
+    assert.ok(!(await alarms()).includes("burbot-snapshot-bridge"));
+    assert.ok((await alarms()).includes("burbot-continuous-backend-sync"));
+
+    revoked = true;
+    await configure(firefox, settings);
+    await waitState("unauthorized");
+    await restart();
+    await expectQuiet();
+    assert.ok(calls.every((path) => path.startsWith(queue)));
+    assert.ok(!(await alarms()).includes("burbot-monitoring"));
+  },
+);
+
+test(
   "Firefox opens legacy evidence as a native document and replays a lost ACK without another tab",
   { timeout: 90_000 },
   async (t) => {
@@ -138,6 +233,7 @@ test(
     let next = command();
     let downloads = 0;
     let mode = "legacy";
+    let reoffer = false;
     const escapedRequests = [];
     const { origin } = await listen(t, async (req, res) => {
       if (!req.url.startsWith(queue)) {
@@ -146,8 +242,11 @@ test(
       }
       if (req.headers.authorization !== `Bearer ${token}`)
         return res.writeHead(401).end();
+      if (req.url === queue + "viewer") return json(res, viewer);
       if (req.url === queue + "claim")
-        return next ? json(res, next) : res.writeHead(204).end();
+        return next && (replies.length === 0 || reoffer)
+          ? json(res, next)
+          : res.writeHead(204).end();
       if (req.url.endsWith("/artifact")) {
         assert.equal(req.headers["x-burbot-snapshot-accept"], visualVersion);
         downloads++;
@@ -173,20 +272,15 @@ test(
       }
       if (req.url.endsWith("/ack")) {
         replies.push(JSON.parse(await body(req)));
-        if (replies.length === 1) return res.destroy();
+        if (replies.length === 1) return res.writeHead(503).end();
         next = undefined;
         return json(res, {});
       }
       res.writeHead(404).end();
     });
     const firefox = await install(t);
-    await configure(firefox, {
-      enabled: true,
-      apiOrigin: origin,
-      storageOrigin: origin,
-      agentToken: token,
-      allowedOrigins: ["https://example.org"],
-    });
+    const settings = { enabled: true, apiOrigin: origin, viewerToken: token };
+    await configure(firefox, settings);
     const url = await openedArchive(firefox);
     await assertIsolated(firefox, url);
     assert.equal(
@@ -200,6 +294,17 @@ test(
       await firefox.webView(url, `document.body.getAttribute('data-executed')`),
       null,
     );
+    await until(() => replies.length > 0, "interrupted acknowledgement");
+    await configure(firefox, { ...settings, enabled: false });
+    await until(
+      () =>
+        firefox.storage(
+          "browser.storage.local.get('burbotSnapshotViewerStatus').then(x=>x.burbotSnapshotViewerStatus?.state==='disabled')",
+        ),
+      "viewer disabled",
+    );
+    reoffer = true;
+    await configure(firefox, settings);
     await until(() => replies.length >= 2, "replayed acknowledgement", 15_000);
     assert.deepEqual(replies, [{ state: "opened" }, { state: "opened" }]);
     assert.equal(downloads, 1);
@@ -225,16 +330,9 @@ test(
   },
 );
 
-async function grantCapture(firefox, port) {
-  const permissions = {
-    permissions: [
-      "cookies",
-      "webRequest",
-      "webRequestBlocking",
-      "webRequestFilterResponse",
-    ],
-    origins: ["http://*/*", "https://*/*"],
-  };
+async function installWorker(t, port) {
+  const firefox = await workerFirefox();
+  t.after(firefox.close);
   await firefox.chrome(`(() => {
     const prefs = Services.prefs;
     prefs.setBoolPref('privacy.userContext.enabled', true);
@@ -244,18 +342,9 @@ async function grantCapture(firefox, port) {
     prefs.setCharPref('network.proxy.http', '127.0.0.1');
     prefs.setIntPref('network.proxy.http_port', ${port});
     prefs.setCharPref('network.proxy.no_proxies_on', 'localhost,127.0.0.1');
-    const { ExtensionPermissions } = ChromeUtils.importESModule('resource://gre/modules/ExtensionPermissions.sys.mjs');
-    const policy = WebExtensionPolicy.getByID('burbot-picker@local.example');
-    ExtensionPermissions.add(policy.id, ${JSON.stringify(permissions)}, policy.extension);
     return true;
   })()`);
-  await until(
-    () =>
-      firefox.storage(
-        `browser.permissions.contains(${JSON.stringify(permissions)})`,
-      ),
-    "capture permissions",
-  );
+  return firefox;
 }
 
 function captureJob(withArchive) {
@@ -322,8 +411,10 @@ test(
         contents.set(path.split("/").at(-1), await body(req));
         return res.writeHead(200).end();
       }
-      if (req.headers.authorization !== `Bearer ${token}`)
+      const expectedToken = path.startsWith(queue) ? token : workerToken;
+      if (req.headers.authorization !== `Bearer ${expectedToken}`)
         return res.writeHead(401).end();
+      if (path === queue + "viewer") return json(res, viewer);
       if (path === "/monitoring/jobs/claim") {
         const selected = job;
         job = undefined;
@@ -361,17 +452,16 @@ test(
       }
       res.writeHead(404).end();
     });
-    const firefox = await install(t);
-    await grantCapture(firefox, port);
+    const worker = await installWorker(t, port);
     const settings = {
       enabled: true,
       mode: "trusted",
       allowedOrigins: [],
       apiOrigin: origin,
       storageOrigin: origin,
-      agentToken: token,
+      agentToken: workerToken,
     };
-    await configure(firefox, settings);
+    await configureWorker(worker, settings);
     await until(
       () => completions.length || failures.length,
       "monitoring capture",
@@ -398,6 +488,12 @@ test(
     const initialHits = [...hits];
     const selected = command();
     next = selected;
+    const firefox = await install(t);
+    await configure(firefox, {
+      enabled: true,
+      apiOrigin: origin,
+      viewerToken: token,
+    });
     const url = await openedArchive(firefox);
     await assertIsolated(firefox, url);
     await until(
@@ -434,16 +530,16 @@ test(
     assert.deepEqual(owner.selectorContext, selected.selectorContext);
     assert.equal(owner.format, visualVersion);
 
-    await configure(firefox, { ...settings, enabled: false });
+    await configureWorker(worker, { ...settings, enabled: false });
     await until(
       () =>
-        firefox.storage(
+        worker.storage(
           `browser.storage.local.get('burbotMonitoringStatus').then(state=>state.burbotMonitoringStatus?.state==='disabled')`,
         ),
       "monitor paused",
     );
     job = captureJob(false);
-    await configure(firefox, settings);
+    await configureWorker(worker, settings);
     await until(
       () => completions.length > 1 || failures.length,
       "canonical-only capture",
@@ -456,7 +552,7 @@ test(
     assert.deepEqual(completions[1].comparison, first.comparison);
     assert.deepEqual(contents.get(completions[1].uploadIntentId), evidence);
     assert.deepEqual(
-      await firefox.storage(
+      await worker.storage(
         `browser.tabs.query({}).then(tabs=>tabs.filter(tab=>tab.cookieStoreId?.startsWith('firefox-container-')))`,
       ),
       [],
@@ -612,8 +708,10 @@ test(
         pending.set(id, await body(req));
         return res.writeHead(200).end();
       }
-      if (req.headers.authorization !== "Bearer " + token)
+      const expectedToken = path.startsWith(queue) ? token : workerToken;
+      if (req.headers.authorization !== "Bearer " + expectedToken)
         return res.writeHead(401).end();
+      if (path === queue + "viewer") return json(res, viewer);
       if (path === "/monitoring/jobs/claim") {
         const selected = job;
         job = undefined;
@@ -667,17 +765,16 @@ test(
       }
       return res.writeHead(404).end();
     });
-    const firefox = await install(t);
-    await grantCapture(firefox, port);
+    const worker = await installWorker(t, port);
     const settings = {
       enabled: true,
       mode: "trusted",
       allowedOrigins: [],
       apiOrigin: origin,
       storageOrigin: origin,
-      agentToken: token,
+      agentToken: workerToken,
     };
-    await configure(firefox, settings);
+    await configureWorker(worker, settings);
     await until(
       () => completions.length || failures.length,
       "minimal capture",
@@ -695,17 +792,17 @@ test(
     );
 
     async function captureAnother({ restart = false } = {}) {
-      await configure(firefox, { ...settings, enabled: false });
+      await configureWorker(worker, { ...settings, enabled: false });
       await until(
         () =>
-          firefox.storage(
+          worker.storage(
             "browser.storage.local.get('burbotMonitoringStatus').then(data=>data.burbotMonitoringStatus?.state==='disabled')",
           ),
         "monitor paused",
       );
       job = jobFor("full");
       const count = completions.length;
-      await configure(firefox, settings);
+      await configureWorker(worker, settings);
       if (restart) {
         await until(
           () => sealInterrupted || failures.length,
@@ -713,11 +810,11 @@ test(
         );
         assert.equal(sealInterrupted, true);
         assert.ok(
-          await firefox.storage(
+          await worker.storage(
             "browser.storage.local.get('burbotMonitoringOutbox').then(data=>data.burbotMonitoringOutbox?.fullArchive)",
           ),
         );
-        await firefox.storage(
+        await worker.storage(
           "(setTimeout(() => browser.runtime.reload(), 300), true)",
         );
       }
@@ -775,6 +872,12 @@ test(
 
     const captureHits = [...hits];
     next = { ...command(), archiveVersion: fullVersion };
+    const firefox = await install(t);
+    await configure(firefox, {
+      enabled: true,
+      apiOrigin: origin,
+      viewerToken: token,
+    });
     const opened = await openedArchive(firefox);
     await assertIsolated(firefox, opened);
     await until(
@@ -825,10 +928,8 @@ test(
     const studioOrigin = process.env.BURBOT_SNAPSHOT_BRIDGE_STUDIO_ORIGIN;
     await configure(firefox, {
       enabled: true,
-      allowedOrigins: ["https://example.org"],
       apiOrigin: process.env.BURBOT_SNAPSHOT_BRIDGE_API_ORIGIN,
-      storageOrigin: process.env.BURBOT_SNAPSHOT_BRIDGE_STORAGE_ORIGIN,
-      agentToken: process.env.BURBOT_SNAPSHOT_BRIDGE_AGENT_TOKEN,
+      viewerToken: process.env.BURBOT_SNAPSHOT_BRIDGE_VIEWER_TOKEN,
     });
     const studio = await firefox.context.newPage();
     const review = `${studioOrigin}/#/monitoring/sources/${sourceId}`;

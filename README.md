@@ -522,67 +522,37 @@ dist/
 
 `core.js` and `picker.js` remain compatibility build artifacts because the existing workspace still injects them together when connecting to a page. New runtime code can use the single `content.js` bundle.
 
-## Automatic Source Monitoring
+## Automatic Monitoring and Snapshot Viewer
 
-Enable **Source monitoring** in the Firefox extension's options and enter the
-Burbot API origin, MinIO upload origin and Browser Agent token. Use a separate
-token for each Firefox profile and grant the requested Firefox permissions.
+Docker Headless Firefox executes scheduled checks with a backend-issued
+`monitoring.jobs` token. The desktop extension shows this deployment in
+**Automatic Monitoring**. Its interactive workspace, Backend Sync and
+Continuous Sync have independent settings.
+[Automatic Source Monitoring](https://github.com/reterrr/burbot/blob/main/docs/monitoring.md)
 
-- **Trusted local** uses a trusted Agent token issued by a Burbot backend
-  running in trusted mode. Firefox receives the exact entry origin in each
-  job and checks public redirects and dependencies. The backend can opt in
-  to public HTTP Sources.
-- **Strict** uses a scoped Agent token and the approved HTTPS website origins
-  entered in Firefox. It remains the default.
+Register a desktop viewer through the operator's `POST /monitoring/agents/register`
+endpoint. Give it `capabilities: ["snapshot.open"]` and the approved Source IDs.
+Copy the returned token to **Snapshot Viewer** in Firefox Options, enter the
+backend origin and enable it. The viewer connects with its own token. Credentials
+saved by older monitoring builds are left in their original settings and the
+viewer starts disabled until configured.
 
-Firefox local extension storage holds the settings and pending completion
-payload. MinIO credentials stay on the server.
+Use **Open snapshot** in Studio. Firefox verifies the stored evidence, legacy
+visual archive or full archive and opens it as an ordinary HTML document at an
+isolated `blob:null` URL. The page blocks site scripts, form submission and
+external requests. You can inspect the archived DOM with Firefox DevTools.
+Studio retains the pinned SelectorTree and recorded diagnostics. Firefox stores
+the relevant selector IDs in extension-owned tab metadata.
 
-While Firefox is running, the enabled agent polls once a minute and checks one
-job at a time. It opens each source in an inactive temporary container tab.
-The agent confirms the navigation policy and public DNS results, waits briefly
-for the committed document's DOM to settle, runs the job's pinned SelectorTree
-and uploads the sanitized HTML and evaluation. Image loads can continue during
-capture. Disabling monitoring aborts the active check.
-Enable Firefox containers for the monitoring profile.
+Full archives replay the captured CSS, images and fonts and retain diagnostics
+for missing or truncated resources. Video streams, canvas pixels, closed shadow
+roots and interactive state can differ from the live page. Use **Open snapshot**
+again after closing Firefox or reloading an expired blob URL.
 
-SelectorTrees run on the sanitized DOM that supplies the HTML evidence. The
-agent hashes the exact UTF-8 bytes as `contentHash` and records `structureHash`
-for the element hierarchy and attribute names. When the backend advertises
-`dom-comparison-1`, the agent also reports fingerprints for change detection.
-They ignore confirmed overlays and recognized image-loading states while
-preserving document links, business text and the original selector evidence.
-Opening the saved HTML through `file://` can render differently from the live
-page because the capture omits active page code and relies on external resources.
-
-The backend guide includes deployment, trusted Agent registration and check
-history. [Automatic Source Monitoring](https://github.com/reterrr/burbot/blob/main/docs/monitoring.md)
-
-## Historical snapshots in Firefox
-
-With a configured monitoring agent, use **Open snapshot** in Burbot Studio.
-Firefox verifies the downloaded artifact and opens it as an ordinary HTML
-document at an isolated `blob:null` URL. Inspect the archived DOM with Firefox
-DevTools. Studio retains the SelectorTree and recorded diagnostics. Firefox
-stores the historical selector IDs as extension-owned tab metadata.
-
-The backend selects the archival mode for each claimed check. Minimal keeps
-canonical evidence. Full also saves a versioned manifest and separately
-verified document, CSS, image and font payloads. Firefox uses the existing
-**Allow recording loaded archive resources** permission for responses from the
-monitoring tab. Readable CSSOM, inline styles and supported embedded images
-are available as fallbacks. Capture uses the same evidence path in both modes.
-
-The loaded archive works offline. Site scripts, form submission and external
-requests are blocked. Archives show the captured page with the available
-resources and report missing and truncated assets. Video streams, canvas
-pixels, closed shadow roots and interactive state can differ from the live page.
-Use **Open snapshot** again after closing Firefox or reloading an expired blob URL.
-
-The `sessions` permission marks temporary monitoring tabs so Firefox can
-recover their ownership after a restart. Capture cleanup removes its marked
-tab and its temporary container. An opened archive stays until the user closes
-the tab.
+Disabling **Snapshot Viewer** stops its polling and preserves delivery receipts.
+The backend expires viewer presence after 45 seconds. Firefox reports invalid
+or revoked tokens and credentials missing the `snapshot.open` capability.
+[Snapshot Viewer setup](https://github.com/reterrr/burbot/blob/main/docs/snapshot-bridge.md)
 
 Build the extension with `npm run build`. For the native browser regression,
 install Playwright Firefox with `npx playwright install firefox` and run

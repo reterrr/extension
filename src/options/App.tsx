@@ -1,5 +1,5 @@
 import { BackendSyncOptions } from "./BackendSyncOptions";
-import { MonitoringOptions } from "./MonitoringOptions";
+import { SnapshotViewerOptions } from "./SnapshotViewerOptions";
 import { useEffect, useState } from "react";
 import {
   loadCommittedState,
@@ -68,7 +68,7 @@ export function App() {
         </div>
         {error && <p className="ui-error">{error}</p>}
       </section>
-      <MonitoringOptions />
+      <SnapshotViewerOptions />
       <BackendSyncOptions />
     </main>
   );

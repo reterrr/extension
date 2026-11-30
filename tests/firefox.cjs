@@ -22,7 +22,11 @@ async function until(check, label = "condition", timeout = 10000) {
     `Timed out waiting for ${label}${last ? ": " + last.message : ""}`,
   );
 }
-async function launch({ sourceDir = root, profileDir = "" } = {}) {
+async function launch({
+  sourceDir = root,
+  profileDir = "",
+  addonId = "burbot-picker@local.example",
+} = {}) {
   const { connectWithMaxRetries, findFreeTcpPort } = await import(
     pathToFileURL(path.join(root, "node_modules/web-ext/lib/firefox/remote.js"))
   );
@@ -111,7 +115,7 @@ async function launch({ sourceDir = root, profileDir = "" } = {}) {
       return typeof result === "string" ? JSON.parse(result) : undefined;
     }
     await remote.installTemporaryAddon(sourceDir);
-    const addon = await remote.getInstalledAddon("burbot-picker@local.example");
+    const addon = await remote.getInstalledAddon(addonId);
     const watcher = await request({
       to: addon.actor,
       type: "getWatcher",
