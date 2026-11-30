@@ -6,7 +6,7 @@ import type {
 } from "../types/extraction";
 import type { ElementExtractionCandidate } from "../types/picker";
 import { isSourceFileType, type RemoteFileSourceCandidate } from "../types/source";
-import type { SelectorPart } from "../types/selectors";
+import type { SelectorPart } from "../../../packages/monitoring-agent/src/shared/types/selectors";
 
 export interface SelectorHighlight {
   id: string;

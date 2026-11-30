@@ -1,4 +1,4 @@
-import { monitoredURL } from "../monitoring/contracts";
+import { monitoredURL } from "../../../packages/monitoring-agent/src/shared/monitoring/contracts";
 import type { LegacyStorageState } from "../types/legacy-storage";
 import type { Discovery, LocalSourceCandidate } from "./bulkTypes";
 

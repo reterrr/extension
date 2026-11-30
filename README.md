@@ -449,7 +449,11 @@ Operatora projektu lub naboru dodaje się bezpośrednio z listy wyników wyszuki
 
 ## Development
 
+Clone with the pinned Monitoring Agent submodule.
+
 ```bash
+git clone --recurse-submodules https://github.com/reterrr/extension.git
+cd extension
 npm install
 npm run typecheck
 npm test
@@ -458,6 +462,10 @@ npm run start
 ```
 
 `npm run build` creates a loadable extension in `dist/`.
+Run `git submodule update --init --recursive` after switching revisions in an
+existing checkout. Change monitoring capture, archiving and SelectorTree
+execution in the shared repository, then update the submodule commit in this
+repository and Burbot. [Burbot Monitoring Agent](https://github.com/reterrr/burbot-monitoring-agent)
 
 To check workspace interactions and responsive layout in a browser:
 
@@ -587,7 +595,7 @@ npm start
 ```
 
 ```sh
-node --test tests/monitoring-agent-contracts.test.mjs
+npm run test:monitoring
 npm run lint
 ```
 

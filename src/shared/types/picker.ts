@@ -3,7 +3,7 @@ import type {
   PageUrlExtraction,
   PdfTextExtraction,
 } from "./extraction";
-import type { SelectorVersion } from "./selectors";
+import type { SelectorVersion } from "../../../packages/monitoring-agent/src/shared/types/selectors";
 
 export interface ElementExtractionCandidateOption {
   label: string;

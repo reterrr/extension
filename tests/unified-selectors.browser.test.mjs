@@ -12,7 +12,7 @@ before(async () => {
     absWorkingDir: root,
     stdin: {
       contents:
-        'export * from "./src/content/selector-resolver.ts"; export * from "./src/content/durable-selector.ts"; export * from "./src/shared/selectors/repository.ts"; export * from "./src/shared/extraction/rules.ts"; export * from "./src/sidepanel/selectorTreeEditor.ts"; import "./src/shared/domain/schema.js"; import "./src/shared/domain/core.js";',
+        'export * from "./packages/monitoring-agent/src/content/selector-resolver.ts"; export * from "./src/content/durable-selector.ts"; export * from "./src/shared/selectors/repository.ts"; export * from "./src/shared/extraction/rules.ts"; export * from "./src/sidepanel/selectorTreeEditor.ts"; import "./src/shared/domain/schema.js"; import "./src/shared/domain/core.js";',
       resolveDir: root,
     },
     bundle: true,

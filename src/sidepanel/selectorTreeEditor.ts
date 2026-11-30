@@ -6,11 +6,11 @@ import type {
   SelectorLocator,
   SelectorPart,
   SelectorVersion,
-} from "../shared/types/selectors";
+} from "../../packages/monitoring-agent/src/shared/types/selectors";
 import {
   elementLocatorKinds,
   maxBoundaryLength,
-} from "../shared/selectors/evaluation.js";
+} from "../../packages/monitoring-agent/src/shared/selectors/evaluation.js";
 import {
   activeSelectorVersion,
   exportSelectorTree,

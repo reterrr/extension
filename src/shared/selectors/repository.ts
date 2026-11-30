@@ -7,12 +7,12 @@ import type {
   SelectorTree,
   SelectorVersion,
   SelectorEvaluationResult,
-} from "../types/selectors";
+} from "../../../packages/monitoring-agent/src/shared/types/selectors";
 import {
   validateSelectorTree,
   validateSelectorTransition,
   validateSelectorEvaluation,
-} from "./validation.js";
+} from "../../../packages/monitoring-agent/src/shared/selectors/validation.js";
 import { migrateLegacySelectors } from "./migration.js";
 
 export const SELECTOR_WRITE_OPERATIONS = [
@@ -24,9 +24,7 @@ export const SELECTOR_WRITE_OPERATIONS = [
   "SELECTOR_RECORD_EVALUATIONS",
 ] as const;
 
-export const ordered = <T extends { order: number }>(
-  items: readonly T[],
-): T[] => [...items].sort((a, b) => a.order - b.order);
+export { ordered } from "../../../packages/monitoring-agent/src/shared/selectors/order";
 
 export function activeSelectorVersion(
   tree: SelectorTree,

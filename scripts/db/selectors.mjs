@@ -2,7 +2,7 @@ import {
   validateSelectorTree,
   validateSelectorTransition,
   validateSelectorEvaluation,
-} from "../../src/shared/selectors/validation.js";
+} from "../../packages/monitoring-agent/src/shared/selectors/validation.js";
 import {
   migrateLegacySelectors,
   migrateRuleSelector,

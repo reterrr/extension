@@ -5,7 +5,7 @@ import {
   createDOMSelectorRuntime,
   resolvePartTarget,
   resolveSelectionRange,
-} from "./selector-resolver";
+} from "../../packages/monitoring-agent/src/content/selector-resolver";
 
 type SelectorHighlightMessage = {
   type: "BURBOT_SHOW_SELECTOR_HIGHLIGHTS";

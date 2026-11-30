@@ -1,4 +1,4 @@
-export const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export { uuid } from "../../../packages/monitoring-agent/src/shared/monitoring/uuid";
 export const isolatedArchiveURL = /^blob:null\/[0-9a-f-]{36}$/i;
 export const archiveLaunchPage = "archive-launch.html";
 export const archiveTabKey = "burbotSnapshotArchive";
