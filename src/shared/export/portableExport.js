@@ -43,6 +43,7 @@ const TEMPLATE_FILE_FIELDS = new Set([
   "intended_use",
   "client_requirement",
   "signature_requirement",
+  "condition",
 ]);
 
 function documentMetadata(row, withoutTemplate = false) {
@@ -56,6 +57,7 @@ function documentMetadata(row, withoutTemplate = false) {
     return compact({
       ...common,
       intended_use: row.purpose,
+      ...(row.requirement === "CONDITIONAL" ? { condition: row.condition } : {}),
     });
   }
   return compact({
