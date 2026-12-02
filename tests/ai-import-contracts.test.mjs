@@ -459,6 +459,75 @@ test("review can omit a value or attachment while preserving its neighbors", asy
   assert.equal(state.financingRules[0].refund_percent_max, 80);
 });
 
+test("updating a conditional operator file retains its condition and citations through Portable reimport", async () => {
+  const input = structuredClone(example);
+  const template = recruitment(input).files[0];
+  const first = "Gdy przedsiębiorca deleguje pracownika na usługę BUR.";
+  const revised = "Gdy przedsiębiorca deleguje pracownika na szkolenie.";
+  const source = snapshot(
+    "https://example.org/warunki",
+    "HTML",
+    `${first}\n${revised}`,
+  );
+  template.metadata.client_requirement = "Warunkowy";
+  template.metadata.condition = first;
+  template.evidence.condition = [
+    { url: source.url, quote: first, mode: "copy" },
+  ];
+  template.evidence.url = [{ url: template.url, mode: "reference" }];
+
+  const { session } = await resolve(input, [source]);
+  assert.ok(
+    citations(session).some(
+      (entry) =>
+        entry.location.field === "url" &&
+        entry.provenance.status === "reference_only",
+    ),
+  );
+  let state = approve(session);
+  const fileId = state.fileSources[0].id;
+  const requirement = () =>
+    state.documentRequirements.find(
+      (row) => row.original_file_source_id === fileId,
+    );
+  const requirementId = requirement().id;
+  assert.equal(requirement().condition, first);
+
+  template.metadata.condition = revised;
+  template.evidence.condition[0].quote = revised;
+  state = approve((await resolve(input, state.importSources)).session, state);
+  assert.equal(state.fileSources.length, 1);
+  assert.equal(state.fileSources[0].condition, revised);
+  assert.equal(requirement().id, requirementId);
+  assert.equal(requirement().condition, revised);
+  const portable = modules.createPortableExport({ state });
+  const exported = recruitment(portable).files.find(
+    (row) => row.key === template.key,
+  );
+  assert.equal(exported.metadata.condition, revised);
+  assert.deepEqual(
+    exported.evidence.condition.map((proof) => proof.raw_value),
+    [revised],
+  );
+  assert.equal(exported.source_references.url[0].url, template.url);
+  assert.deepEqual(
+    modules.createPortableExport({ state: approve(create(portable)) }),
+    portable,
+  );
+
+  template.metadata.client_requirement = "Obowiązkowy";
+  delete template.metadata.condition;
+  delete template.evidence.condition;
+  state = approve((await resolve(input, state.importSources)).session, state);
+  assert.equal(state.fileSources[0].condition, undefined);
+  assert.equal(requirement().condition, undefined);
+  assert.ok(
+    !state.importTargetEvidence.some(
+      (entry) => entry.target.id === fileId && entry.field === "condition",
+    ),
+  );
+});
+
 test("one stable document key supports adding and withdrawing a physical template", async () => {
   let state = approve((await resolve()).session);
   const input = structuredClone(example);

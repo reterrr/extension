@@ -456,12 +456,16 @@ function stageExistingObjectUpdate(
         "intended_use",
         "client_requirement",
         "signature_requirement",
+        "condition",
         "delivery_method",
       ] as const) {
         if (Object.prototype.hasOwnProperty.call(importedFile, field)) {
           (targetFile as unknown as Record<string, unknown>)[field] =
             importedFile[field];
         }
+      }
+      if (targetFile.client_requirement !== "Warunkowy") {
+        delete targetFile.condition;
       }
     } else {
       targetFile = {
@@ -688,7 +692,7 @@ function stageExistingObjectUpdate(
       delete row.delivery_stage;
       delete row.responsibility;
       delete row.required_evidence;
-      delete row.condition;
+      if (row.requirement !== "CONDITIONAL") delete row.condition;
       delete row.source_url;
       delete row.source_description;
     } else {

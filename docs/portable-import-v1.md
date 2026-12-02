@@ -274,7 +274,7 @@ Rules:
 - `without_template: true` — means the requirement exists but no operator-provided file/template exists. In that case `source` must be omitted.
 - `source_page` — optional page source for a physical file.
 - `name` — legacy input only; use `metadata.display_name` in new imports.
-- `metadata` — classification for the same document. Workflow fields `delivery_stage`, `responsibility` and `required_evidence` apply only to `without_template: true`.
+- `metadata` — classification for the same document. The `condition` field applies to conditional documents regardless of whether an operator template exists; workflow fields `delivery_stage`, `responsibility` and `required_evidence` apply only to `without_template: true`.
 - `evidence` — evidence for supplied metadata fields.
 
 Supported physical source types are `DOC`, `DOCX`, `PDF`, `XLSX`, `PNG`, `JPG`, `JPEG`, `ZIP`, `RAR`, `7Z`, `TAR`, `GZ`, `TGZ`.
@@ -286,7 +286,7 @@ Current metadata fields:
 - `has_fields`;
 - `intended_use`;
 - `client_requirement`: `Obowiązkowy`, `Warunkowy`, `Informacyjny`;
-- `condition`;
+- `condition` — when `client_requirement` is `Warunkowy`, for both operator templates and documents without templates; required for complete conditional-document classification;
 - `delivery_stage` — only for `without_template: true`;
 - `responsibility`: `FUNDPILOT`, `CLIENT`, `SHARED` — only for `without_template: true`;
 - `required_evidence` — only for `without_template: true`;
