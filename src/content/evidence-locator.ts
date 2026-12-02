@@ -1,4 +1,7 @@
+import { uniqueEvidenceStart } from "./evidence-quote";
+import { maximumImportSourceText, sourceIdentity } from "../shared/import/provenance.js";
 import {
+  buildCapturedSelectorVersion,
   buildDurableSelectors,
   selectionContainer,
   selectorCandidates,
@@ -19,6 +22,8 @@ type EvidenceAnchorRequest = {
   sourceUrl: string;
   quote: SelectionQuote;
   cached?: CachedLocator;
+  strict?: boolean;
+  draft?: boolean;
 };
 
 type EvidenceLocator = {
@@ -28,6 +33,8 @@ type EvidenceLocator = {
   selectorFallbacks?: string[];
   quote: SelectionQuote;
   resolvedAt: string;
+  draftVersion?: ReturnType<typeof buildCapturedSelectorVersion>;
+  rawValue?: string;
 };
 
 type MaterializeRequest = {
@@ -298,6 +305,15 @@ function locatorFor(
   }
 
   const quote = localQuote(container, range) ?? item.quote;
+  let draftVersion: ReturnType<typeof buildCapturedSelectorVersion> | undefined;
+  const rawValue = clean(range.toString());
+  if (item.draft) {
+    try {
+      draftVersion = buildCapturedSelectorVersion(
+        container, selectors, { type: "selection", quote }, rawValue, range, true,
+      );
+    } catch { return null; }
+  }
   return {
     key: item.key,
     pageUrl: location.href,
@@ -307,6 +323,7 @@ function locatorFor(
       : {}),
     quote,
     resolvedAt: new Date().toISOString(),
+    ...(draftVersion ? { draftVersion, rawValue } : {}),
   };
 }
 
@@ -343,7 +360,8 @@ function materialize(items: EvidenceAnchorRequest[]): EvidenceLocator[] {
   const unresolved: EvidenceAnchorRequest[] = [];
 
   for (const item of items) {
-    const cached = cachedLocator(item);
+    if (item.strict && sourceIdentity(location.href) !== sourceIdentity(item.sourceUrl)) continue;
+    const cached = item.strict ? null : cachedLocator(item);
     if (cached) result.push(cached);
     else unresolved.push(item);
   }
@@ -356,7 +374,11 @@ function materialize(items: EvidenceAnchorRequest[]): EvidenceLocator[] {
   const index = canonicalText(root);
 
   for (const item of unresolved) {
-    const range = bestRange(index, item.quote);
+    const strictQuote = { exact: clean(item.quote.exact), prefix: clean(item.quote.prefix), suffix: clean(item.quote.suffix) };
+    const exactStart = item.strict ? uniqueEvidenceStart(index.text, strictQuote) : undefined;
+    const range = item.strict
+      ? exactStart === undefined ? null : rangeAt(index, exactStart, strictQuote.exact.length)
+      : bestRange(index, item.quote);
     if (!range) continue;
     const locator = locatorFor(item, range);
     if (locator) result.push(locator);
@@ -369,7 +391,11 @@ globalThis.__burbotEvidenceLocatorRuntime?.dispose();
 
 const onMessage = (
   message: unknown,
-): undefined | Promise<MaterializeResponse> => {
+): undefined | Promise<MaterializeResponse | string | null> => {
+  if (isRecord(message) && message.type === "BURBOT_CAPTURE_IMPORT_SOURCE") {
+    const text = message.url === location.href && document.contentType === "text/html" ? document.body?.innerText : undefined;
+    return Promise.resolve(text && text.length <= maximumImportSourceText ? text : null);
+  }
   if (!isRequest(message)) return undefined;
   return Promise.resolve({
     ok: true,

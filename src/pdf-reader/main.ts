@@ -1,10 +1,10 @@
+import { canonicalTextFromItems } from "../shared/pdf/pageText";
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import "../shared/domain/schema.js";
 import "../shared/domain/geographyRuntime";
 import "../shared/domain/core.js";
 import {
   createPdfTextCandidate,
-  normalizePdfPageText,
   resolvePdfTextSelector,
 } from "../shared/pdf/textSelector";
 import { createCapturedExtractionInput } from "../shared/extraction/rules";
@@ -31,11 +31,6 @@ type FieldDefinition = {
   multiline?: boolean;
   min?: number;
   max?: number;
-};
-
-type TextItemLike = {
-  str?: string;
-  hasEOL?: boolean;
 };
 
 const params = new URLSearchParams(location.search);
@@ -334,26 +329,6 @@ function captureSelection(): void {
     notice(error instanceof Error ? error.message : String(error), true);
     renderEditor();
   }
-}
-
-function canonicalTextFromItems(items: unknown[]): string {
-  let text = "";
-  for (const raw of items) {
-    const item = raw as TextItemLike;
-    if (typeof item.str !== "string" || !item.str) continue;
-
-    if (
-      text &&
-      !text.endsWith("\n") &&
-      !text.endsWith(" ") &&
-      !/^[,.;:!?%)\]}]/.test(item.str)
-    ) {
-      text += " ";
-    }
-    text += item.str;
-    if (item.hasEOL) text += "\n";
-  }
-  return normalizePdfPageText(text);
 }
 
 async function renderPdf(): Promise<void> {

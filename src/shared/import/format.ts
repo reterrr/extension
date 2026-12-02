@@ -7,11 +7,16 @@ import {
 } from "../fileMetadata";
 import { isSourceFileType, type SourceFileType } from "../types/source";
 import { normalizePortableInput } from "./normalizePortableInput.js";
+import { prepareAiImport, sourceType } from "./aiInput";
+import { hasTextEvidence, isAiImport, mergeProofs, parseProvenance, sourceIdentity } from "./provenance.js";
+import { evidenceTargetValue, evidenceValueStatus } from "./evidenceTargets";
 import { documentRequirementFromFile } from "../documentRequirements";
 import type {
+  ImportProvenance,
   ImportSourceType,
   ImportedEvidence,
   ImportedSource,
+  ImportedSourceSnapshot,
   LegacyObjectType,
   LegacyStorageState,
   LegacyStoredDocumentRequirement,
@@ -66,6 +71,7 @@ interface ImportSnapshot {
   captured_at?: string;
   content_hash?: string;
   parser_version?: string;
+  pages?: ImportedSourceSnapshot["pages"];
 }
 
 interface ImportSource {
@@ -75,13 +81,17 @@ interface ImportSource {
   snapshot: ImportSnapshot;
 }
 
-interface ImportEvidence {
+interface ImportTextEvidence {
+  kind?: "text";
   source: string;
   char_start: number;
   char_end: number;
   raw_value: string;
   normalized_value?: unknown;
 }
+
+type ImportEvidence = ImportTextEvidence & { provenance?: ImportProvenance } |
+  { kind: "source_reference"; provenance: ImportProvenance; source?: string };
 
 interface ImportFileMetadata extends Record<string, unknown> {
   display_name?: string;
@@ -275,14 +285,18 @@ const FILE_METADATA_EVIDENCE_FIELDS = Object.freeze({
 
 
 function parseEvidenceMap(
-  value: unknown,
+  owner: Record<string, unknown>,
   path: string,
 ): Record<string, ImportEvidence[]> | undefined {
-  if (value === undefined) return undefined;
-  if (!isRecord(value)) throw new Error(`${path} must be an object.`);
+  const value = owner.evidence;
+  const references = owner.source_references;
+  if (value === undefined && references === undefined) return undefined;
+  if (value !== undefined && !isRecord(value)) throw new Error(`${path}.evidence must be an object.`);
+  if (references !== undefined && !isRecord(references))
+    throw new Error(`${path}.source_references must be an object.`);
 
-  const evidence: Record<string, ImportEvidence[]> = {};
-  for (const [field, entries] of Object.entries(value)) {
+  const evidence: Record<string, ImportEvidence[]> = Object.create(null);
+  for (const [field, entries] of Object.entries(value ?? {})) {
     if (!Array.isArray(entries)) {
       throw new Error(`${path}.${field} must be an array.`);
     }
@@ -310,10 +324,49 @@ function parseEvidenceMap(
         ...(Object.prototype.hasOwnProperty.call(entry, "normalized_value")
           ? { normalized_value: entry.normalized_value }
           : {}),
+        ...(entry.provenance === undefined ? {} : { provenance: parseProvenance(entry.provenance, "resolved") }),
       };
     });
   }
+  for (const [field, entries] of Object.entries(references ?? {})) {
+    if (!Array.isArray(entries)) throw new Error(`${path}.source_references.${field} must be an array.`);
+    for (const entry of entries) {
+      if (!isRecord(entry)) throw new Error(`Invalid source reference for ${path}.${field}.`);
+      const provenance = parseProvenance(entry);
+      if (provenance.status === "resolved") throw new Error("Resolved evidence requires a verified source range.");
+      if (IMPORT_SOURCE_TYPES.has(entry.source_type as ImportSourceType))
+        provenance.source_type = entry.source_type as ImportSourceType;
+      if (isRecord(entry.checked_snapshot)) {
+        const checked = entry.checked_snapshot;
+        const metadata = Object.fromEntries(
+          ["captured_at", "content_hash", "parser_version"].flatMap((key) =>
+            typeof checked[key] === "string" && checked[key] ? [[key, checked[key]]] : []),
+        );
+        if (Object.keys(metadata).length) provenance.checked_snapshot = metadata;
+      }
+      (evidence[field] ??= []).push({
+        kind: "source_reference", provenance,
+        ...(entry.source === undefined ? {} : { source: requiredString(entry.source, `${path}.source`) }),
+      });
+    }
+  }
   return evidence;
+}
+
+function parsePages(raw: unknown, length: number, path: string): ImportedSourceSnapshot["pages"] {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw new Error(`${path} must be an array of page ranges.`);
+  let previousPage = 0;
+  let previousEnd = 0;
+  return raw.map((range) => {
+    if (!isRecord(range) || !Number.isSafeInteger(range.page) || Number(range.page) <= previousPage ||
+        !Number.isSafeInteger(range.start) || Number(range.start) < previousEnd ||
+        !Number.isSafeInteger(range.end) || Number(range.end) < Number(range.start) || Number(range.end) > length)
+      throw new Error(`Invalid page range in ${path}.`);
+    previousPage = Number(range.page);
+    previousEnd = Number(range.end);
+    return { page: previousPage, start: Number(range.start), end: previousEnd };
+  });
 }
 
 function parseDocument(input: unknown): BurbotImportV1 {
@@ -348,6 +401,8 @@ function parseDocument(input: unknown): BurbotImportV1 {
       content_hash: optionalString(raw.snapshot.content_hash, `${path}.snapshot.content_hash`),
       parser_version: optionalString(raw.snapshot.parser_version, `${path}.snapshot.parser_version`),
     };
+    if (raw.snapshot.pages !== undefined)
+      snapshot.pages = parsePages(raw.snapshot.pages, Array.from(snapshot.text).length, `${path}.snapshot.pages`);
     if (
       snapshot.captured_at !== undefined &&
       Number.isNaN(Date.parse(snapshot.captured_at))
@@ -367,7 +422,7 @@ function parseDocument(input: unknown): BurbotImportV1 {
     }
     if (!isRecord(raw.data)) throw new Error(`${path}.data must be an object.`);
 
-    const evidence = parseEvidenceMap(raw.evidence, `${path}.evidence`);
+    const evidence = parseEvidenceMap(raw, path);
     const sourceUrl = optionalString(raw.source_url, `${path}.source_url`);
     if (sourceUrl !== undefined) BurbotCore.coerce(sourceUrl, "url");
 
@@ -416,7 +471,7 @@ function parseDocument(input: unknown): BurbotImportV1 {
           source_page: optionalString(entry.source_page, `${filePath}.source_page`),
           name: optionalString(entry.name, `${filePath}.name`),
           metadata,
-          evidence: parseEvidenceMap(entry.evidence, `${filePath}.evidence`),
+          evidence: parseEvidenceMap(entry, filePath),
         };
       });
       const fileKeys = files
@@ -506,10 +561,7 @@ function parseDocument(input: unknown): BurbotImportV1 {
                       `${geographyPath}.operator must use {"$ref":"operator-key"}.`,
                     );
                   })(),
-          evidence: parseEvidenceMap(
-            entry.evidence,
-            `${geographyPath}.evidence`,
-          ),
+          evidence: parseEvidenceMap(entry, geographyPath),
         };
       });
       uniqueByKey(geography, `${path} geography`);
@@ -531,10 +583,7 @@ function parseDocument(input: unknown): BurbotImportV1 {
           key: requiredString(entry.key, `${contactPath}.key`),
           kind,
           value: requiredString(entry.value, `${contactPath}.value`),
-          evidence: parseEvidenceMap(
-            entry.evidence,
-            `${contactPath}.evidence`,
-          ),
+          evidence: parseEvidenceMap(entry, contactPath),
         };
       });
       uniqueByKey(contacts, `${path} contacts`);
@@ -601,10 +650,7 @@ function parseDocument(input: unknown): BurbotImportV1 {
             ? { original_file: originalFile }
             : {}),
           ...(sourceFiles ? { source_files: sourceFiles } : {}),
-          evidence: parseEvidenceMap(
-            entry.evidence,
-            `${documentPath}.evidence`,
-          ),
+          evidence: parseEvidenceMap(entry, documentPath),
         };
       });
       uniqueByKey(documents, `${path} documents`);
@@ -655,10 +701,7 @@ function parseDocument(input: unknown): BurbotImportV1 {
           company_size: companySize,
           service: optionalString(entry.service, `${financePath}.service`),
           data: entry.data,
-          evidence: parseEvidenceMap(
-            entry.evidence,
-            `${financePath}.evidence`,
-          ),
+          evidence: parseEvidenceMap(entry, financePath),
         };
       });
       uniqueByKey(financing, `${path} financing`);
@@ -828,6 +871,21 @@ function storeEvidence(
 ): ImportedEvidence[] {
   const storedEntries: ImportedEvidence[] = [];
   for (const entry of entries) {
+    if (entry.kind === "source_reference") {
+      const source = entry.source ? sourceByKey.get(entry.source) : undefined;
+      if (entry.source && !source) throw new Error(`Unknown evidence source: ${entry.source}.`);
+      if (source?.url && sourceIdentity(source.url) !== sourceIdentity(entry.provenance.url))
+        throw new Error("Evidence source URL disagrees with the source reference.");
+      storedEntries.push({
+        kind: "source_reference",
+        ...(source ? { sourceId: source.id } : {}),
+        provenance: {
+          ...entry.provenance,
+          source_type: source?.type ?? entry.provenance.source_type ?? sourceType(entry.provenance.url),
+        },
+      });
+      continue;
+    }
     const source = sourceByKey.get(entry.source);
     if (!source) throw new Error(`Unknown evidence source: ${entry.source}.`);
     const textLength = Array.from(source.snapshot.text).length;
@@ -840,6 +898,17 @@ function storeEvidence(
         `Evidence mismatch for ${itemKey}.${field}: source text at [${entry.char_start}, ${entry.char_end}) does not equal raw_value.`,
       );
     }
+    const provenance = entry.provenance;
+    if (provenance && (provenance.quote !== actual ||
+        sourceIdentity(provenance.url) !== sourceIdentity(source.url) ||
+        (provenance.content_hash !== undefined && provenance.content_hash !== source.snapshot.contentHash) ||
+        (provenance.char_start !== undefined &&
+          (provenance.char_start !== entry.char_start || provenance.char_end !== entry.char_end)))) {
+      throw new Error(`Evidence provenance for ${itemKey}.${field} disagrees with the verified source range.`);
+    }
+    const matchedPage = source.snapshot.pages?.find((page) =>
+      entry.char_start >= page.start && entry.char_end <= page.end,
+    )?.page;
     storedEntries.push({
       sourceId: source.id,
       charStart: entry.char_start,
@@ -848,9 +917,13 @@ function storeEvidence(
       ...(Object.prototype.hasOwnProperty.call(entry, "normalized_value")
         ? { normalizedValue: entry.normalized_value }
         : {}),
+      ...(provenance ? { provenance: {
+        ...provenance, source_type: source.type,
+        ...(matchedPage ? { matched_page: matchedPage } : {}),
+      } } : {}),
     });
   }
-  return storedEntries;
+  return mergeProofs([], storedEntries);
 }
 
 
@@ -908,7 +981,7 @@ export function importDocumentIntoState(
     throw new Error("Data changed in another panel. Review the refreshed values and retry.");
   }
 
-  const document = parseDocument(normalizePortableInput(input));
+  const document = parseDocument(isAiImport(input) ? prepareAiImport(input) : normalizePortableInput(input));
   const state = JSON.parse(JSON.stringify(original)) as LegacyStorageState;
   const sourceByKey = new Map<string, ImportedSource>();
 
@@ -923,6 +996,7 @@ export function importDocumentIntoState(
         ...(source.snapshot.captured_at ? { capturedAt: source.snapshot.captured_at } : {}),
         ...(source.snapshot.content_hash ? { contentHash: source.snapshot.content_hash } : {}),
         ...(source.snapshot.parser_version ? { parserVersion: source.snapshot.parser_version } : {}),
+        ...(source.snapshot.pages ? { pages: source.snapshot.pages } : {}),
       },
       importedAt: now,
     };
@@ -1084,7 +1158,8 @@ export function importDocumentIntoState(
         const storedEntries = storeEvidence(item.key, field, entries, sourceByKey);
         if (storedEntries.length) {
           (object.evidence ||= {})[field] = storedEntries;
-          const source = sourceByKey.get(entries[0]?.source ?? "");
+          const firstText = storedEntries.find(hasTextEvidence);
+          const source = firstText && (state.importSources ?? []).find((entry) => entry.id === firstText.sourceId);
           if (!object.sourceUrl && source?.url) object.sourceUrl = source.url;
         }
       }
@@ -1205,6 +1280,7 @@ export function importDocumentIntoState(
         const physicalEvidence = Object.fromEntries(
           Object.entries(file.evidence ?? {}).filter(([field]) =>
             [
+              "url",
               "display_name",
               "purpose",
               "has_fields",
@@ -1212,7 +1288,7 @@ export function importDocumentIntoState(
               "client_requirement",
               "signature_requirement",
               "condition",
-            ].includes(field) && field in resolvedMetadata,
+            ].includes(field) && (field === "url" || Object.hasOwn(resolvedMetadata, field)),
           ),
         );
         const row: LegacyStoredFileSource = {
@@ -1234,8 +1310,8 @@ export function importDocumentIntoState(
 
         validateTargetEvidenceFields(
           physicalEvidence,
-          FILE_METADATA_EVIDENCE_FIELDS,
-          resolvedMetadata,
+          { ...FILE_METADATA_EVIDENCE_FIELDS, url: true },
+          { ...resolvedMetadata, url: source.url },
           `${item.key}.files[${fileIndex}]`,
         );
         for (const [field, entries] of Object.entries(physicalEvidence)) {
@@ -1243,7 +1319,7 @@ export function importDocumentIntoState(
             state,
             object.id,
             { kind: "file_source", id: row.id },
-            source.importKey,
+            row.importKey ?? row.id,
             item.key,
             field,
             entries,
@@ -1628,6 +1704,20 @@ export function importDocumentIntoState(
     }
   }
 
+  for (const object of importedByKey.values()) {
+    for (const [field, proofs] of Object.entries(object.evidence ?? {})) {
+      const target = evidenceTargetValue(state, object, field);
+      for (const proof of proofs)
+        if (proof.provenance) proof.provenance.value_status = evidenceValueStatus(proof, target, state);
+    }
+  }
+  const objectById = new Map([...importedByKey.values()].map((object) => [object.id, object]));
+  for (const proof of state.importTargetEvidence ?? []) {
+    const object = objectById.get(proof.objectId);
+    if (object && proof.provenance)
+      proof.provenance.value_status = evidenceValueStatus(proof,
+        evidenceTargetValue(state, object, proof.field, proof.target), state);
+  }
   state.revision++;
   return state;
 }

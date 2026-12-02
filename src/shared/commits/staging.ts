@@ -103,13 +103,13 @@ export function applyStagedObjects(draft: DraftCommit): LegacyStorageState {
     if (!stagedIds.has(object.id)) continue;
     for (const entries of Object.values(object.evidence ?? {})) {
       for (const evidence of entries)
-        usedSourceIds.add(String(evidence.sourceId));
+        if (evidence.sourceId) usedSourceIds.add(evidence.sourceId);
     }
   }
 
   for (const evidence of draft.workingState.importTargetEvidence ?? []) {
     if (!stagedIds.has(evidence.objectId)) continue;
-    usedSourceIds.add(String(evidence.sourceId));
+    if (evidence.sourceId) usedSourceIds.add(evidence.sourceId);
   }
 
   for (const file of draft.workingState.fileSources ?? []) {

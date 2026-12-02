@@ -37,6 +37,7 @@ export async function readImportReview(): Promise<ImportReviewSession | null> {
 
 export async function writeImportReview(
   session: ImportReviewSession,
+  expected?: Pick<ImportReviewSession, "id" | "updatedAt">,
 ): Promise<void> {
   migrateFundingRefundRanges(session.previewState);
   migrateFileClassificationsToDocumentRequirements(session.previewState);
@@ -44,7 +45,15 @@ export async function writeImportReview(
   try {
     const transaction = database.transaction(STORE, "readwrite");
     const done = transactionDone(transaction);
-    transaction.objectStore(STORE).put(session, ACTIVE_KEY);
+    const store = transaction.objectStore(STORE);
+    if (expected) {
+      const current = await requestResult(store.get(ACTIVE_KEY)) as ImportReviewSession | undefined;
+      if (current?.id !== expected.id || current.updatedAt !== expected.updatedAt) {
+        await done;
+        throw new Error("Import Review zmienił się. Odśwież formularz i spróbuj ponownie.");
+      }
+    }
+    store.put(session, ACTIVE_KEY);
     transaction
       .objectStore(STORE)
       .put(importReviewPendingCount(session), SUMMARY_KEY);

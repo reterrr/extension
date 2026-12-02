@@ -394,10 +394,12 @@ function sourceDescription(
     const source = state.importSources?.find(
       (row) => row.id === entry.sourceId,
     );
+    const provenance = entry.provenance as Record<string, unknown> | undefined;
     descriptions.push(
       [
-        entry.pageUrl ?? source?.url ?? source?.importKey,
-        entry.rawValue ?? entry.sampleValue ?? entry.lastSampleValue,
+        entry.pageUrl ?? source?.url ?? provenance?.url ?? source?.importKey,
+        entry.rawValue ?? provenance?.quote ?? entry.sampleValue ?? entry.lastSampleValue,
+        provenance?.status,
         entry.selector ? `Miejsce na stronie: ${entry.selector}` : "",
         entry.extraction ? `Odczyt: ${stable(entry.extraction)}` : "",
       ]
@@ -635,8 +637,8 @@ function retainUsedSources(
   const fileSources = new Set<string>();
   for (const object of candidate.objects)
     for (const values of Object.values(object.evidence ?? {}))
-      for (const row of values) ids.add(row.sourceId);
-  for (const row of candidate.importTargetEvidence ?? []) ids.add(row.sourceId);
+      for (const row of values) if (row.sourceId) ids.add(row.sourceId);
+  for (const row of candidate.importTargetEvidence ?? []) if (row.sourceId) ids.add(row.sourceId);
   for (const row of candidate.fileSources ?? []) {
     if (row.sourceImportKey) {
       keys.add(row.sourceImportKey);
