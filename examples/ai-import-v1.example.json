@@ -1,0 +1,141 @@
+{
+  "format": "burbot-ai-import",
+  "version": 1,
+  "objects": [
+    {
+      "key": "OP_001",
+      "type": "operator",
+      "data": { "name": "Przykładowy operator" },
+      "contacts": [
+        {
+          "key": "OP_001_EMAIL",
+          "kind": "EMAIL",
+          "value": "biuro@example.org",
+          "evidence": {
+            "value": [
+              {
+                "url": "https://example.org/kontakt",
+                "quote": "biuro@example.org",
+                "mode": "copy"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "key": "PROJECT_001",
+      "type": "project",
+      "data": {
+        "name": "Przykładowy projekt",
+        "type": "B2B",
+        "status": "AKTYWNY"
+      }
+    },
+    {
+      "key": "RECRUITMENT_001",
+      "type": "recruitment",
+      "data": {
+        "external_number": "1/2026",
+        "project_id": { "$ref": "PROJECT_001" },
+        "status": "AKTYWNY",
+        "funding_conditions": "Dofinansowanie obejmuje do 80% kosztów usług rozwojowych."
+      },
+      "operators": [
+        {
+          "key": "RECRUITMENT_001_OPERATOR",
+          "operator": { "$ref": "OP_001" },
+          "operator_type": "GLOWNY"
+        }
+      ],
+      "evidence": {
+        "funding_conditions": [
+          {
+            "url": "https://example.org/nabor",
+            "quote": "Dofinansowanie obejmuje do 80% kosztów usług rozwojowych.",
+            "mode": "copy"
+          },
+          { "url": "https://example.org/regulamin.pdf", "mode": "reference" }
+        ]
+      },
+      "geography": [
+        {
+          "key": "RECRUITMENT_001_LUBUSKIE",
+          "operator": { "$ref": "OP_001" },
+          "type": "WOJEWODZTWO",
+          "role": "OBEJMUJE",
+          "name": "lubuskie",
+          "terytCode": "08",
+          "evidence": {
+            "value": [
+              {
+                "url": "https://example.org/nabor",
+                "quote": "województwo lubuskie",
+                "mode": "interpret",
+                "explanation": "Nazwa województwa odpowiada kodowi TERC 08."
+              }
+            ]
+          }
+        }
+      ],
+      "financing": [
+        {
+          "key": "RECRUITMENT_001_MICRO",
+          "company_size": "MICRO",
+          "data": { "refund_percent_max": 80 },
+          "evidence": {
+            "refund_percent_max": [
+              {
+                "url": "https://example.org/regulamin.pdf",
+                "page": 7,
+                "section": "§ 5",
+                "quote": "maksymalnie 80%",
+                "mode": "interpret",
+                "explanation": "Regulamin podaje maksymalny procent dla mikroprzedsiębiorstw."
+              }
+            ]
+          }
+        }
+      ],
+      "files": [
+        {
+          "key": "RECRUITMENT_001_RULES",
+          "url": "https://example.org/regulamin.pdf",
+          "source_page_url": "https://example.org/nabor",
+          "metadata": {
+            "display_name": "Regulamin naboru",
+            "purpose": "Regulamin"
+          },
+          "evidence": {
+            "display_name": [
+              {
+                "url": "https://example.org/regulamin.pdf",
+                "quote": "Regulamin naboru",
+                "mode": "copy"
+              }
+            ]
+          }
+        },
+        {
+          "key": "RECRUITMENT_001_BUR_CARD",
+          "without_template": true,
+          "metadata": {
+            "display_name": "Karta Usługi BUR",
+            "client_requirement": "Obowiązkowy",
+            "required_evidence": "Karta Usługi BUR"
+          },
+          "evidence": {
+            "required_evidence": [
+              {
+                "url": "https://example.org/regulamin.pdf",
+                "page": 7,
+                "quote": "Karta Usługi BUR",
+                "mode": "copy"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

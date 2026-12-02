@@ -1,6 +1,10 @@
 import { indexReviewState } from "../commits/stateIndex";
 import { importIdentityIndex } from "./approvalIdentity";
-import { geographyFields } from "../domain/geography.js";
+import { acceptedReviewValues } from "./reviewSelection";
+import { finishPortableEvidence, hasTextEvidence, isAiImport, portableProof, portableSnapshot, sameEvidenceValue } from "./provenance.js";
+import { prepareAiImport } from "./aiInput";
+import { evidenceTargetValue, labelEvidenceValue } from "./evidenceTargets";
+import { geographyFields, geographyRoles, geographyTypes } from "../domain/geography.js";
 import { isSourceFileType } from "../types/source";
 import { importDocumentIntoState } from "./format";
 import { normalizePortableInput } from "./normalizePortableInput.js";
@@ -18,6 +22,7 @@ import type {
 } from "../types/importReview";
 import type {
   ImportedEvidence,
+  ImportedTextEvidence,
   ImportedSource,
   LegacyStoredDocumentRequirement,
   LegacyStoredFileSource,
@@ -126,7 +131,7 @@ type SourceCodepointCache = Map<string, string[]>;
 
 function quoteContext(
   text: string,
-  evidence: ImportedEvidence,
+  evidence: ImportedTextEvidence,
   codepoints: string[] = Array.from(text),
 ) {
   return {
@@ -158,7 +163,7 @@ export function createImportReviewSession(
   uuid: () => string,
   now: string,
 ): ImportReviewSession {
-  input = normalizePortableInput(input);
+  input = isAiImport(input) ? prepareAiImport(input) : normalizePortableInput(input);
   const previewState = importDocumentIntoState(
     BurbotCore.empty(),
     input,
@@ -273,90 +278,60 @@ function fieldViews(
     });
 }
 
+function proofView(
+  state: LegacyStorageState,
+  object: LegacyStoredObject,
+  proof: ImportedEvidence,
+  id: string,
+  location: NonNullable<ImportReviewEvidenceView["location"]>,
+  sources: Map<string, ImportedSource>,
+  sourceIds: ReadonlySet<string> | undefined,
+  codepoints: SourceCodepointCache,
+  targetImportKey?: string,
+): ImportReviewEvidenceView | undefined {
+  const source = proof.sourceId ? sources.get(proof.sourceId) : undefined;
+  const provenance = proof.provenance;
+  if (sourceIds && (!source || !sourceIds.has(source.id) || !hasTextEvidence(proof))) return;
+  if (!provenance && !source) return;
+  const text = hasTextEvidence(proof) && source ? proof : undefined;
+  const value = evidenceTargetValue(state, object, location.field, location.target);
+  const scope = location.target ? `__nested__:${location.target.kind}:${location.field}` : location.field;
+  return {
+    id, field: scope, fieldLabel: value.label ?? location.field,
+    rawValue: text?.rawValue ?? provenance?.quote ?? "",
+    sourceUrl: provenance?.url ?? source?.url,
+    sourceType: source?.type ?? provenance?.source_type ?? "HTML",
+    ...(text && source
+      ? { ...quoteContext(source.snapshot.text, text, sourceCodepoints(source, codepoints)),
+          charStart: text.charStart, charEnd: text.charEnd, sourceHash: source.snapshot.contentHash }
+      : { exact: "", prefix: "", suffix: "" }),
+    ...(provenance ? { provenance, location, value: labelEvidenceValue(value.value), targetImportKey } : {}),
+  };
+}
+
 function evidenceViews(
   session: ImportReviewSession,
   object: LegacyStoredObject | undefined,
   sourceIds?: ReadonlySet<string>,
   codepointsBySource: SourceCodepointCache = new Map(),
 ): ImportReviewEvidenceView[] {
-  if (!object?.evidence) return [];
-  const fields = BurbotSchema[object.type]?.fields ?? {};
-  const sources = new Map(
-    (session.previewState.importSources ?? []).map((source) => [source.id, source]),
-  );
-  const result: ImportReviewEvidenceView[] = [];
-
-  for (const [field, entries] of Object.entries(object.evidence)) {
-    entries.forEach((evidence, index) => {
-      const source = sources.get(evidence.sourceId);
-      if (!source || (sourceIds && !sourceIds.has(source.id))) return;
-      const quote = quoteContext(
-        source.snapshot.text,
-        evidence,
-        sourceCodepoints(source, codepointsBySource),
-      );
-      if (!quote.exact) return;
-      result.push({
-        id: `${object.id}:${field}:${index}`,
-        field,
-        fieldLabel: fields[field]?.label ?? field,
-        rawValue: evidence.rawValue,
-        ...(source.url ? { sourceUrl: source.url } : {}),
-        sourceType: source.type,
-        ...quote,
-      });
-    });
+  if (!object) return [];
+  const state = session.previewState;
+  const sources = new Map((state.importSources ?? []).map((source) => [source.id, source]));
+  const views: ImportReviewEvidenceView[] = [];
+  function add(proof: ImportedEvidence, id: string, location: NonNullable<ImportReviewEvidenceView["location"]>, targetImportKey?: string) {
+    const view = proofView(state, object!, proof, id, location, sources, sourceIds, codepointsBySource, targetImportKey);
+    if (view) views.push(view);
   }
-  return result;
-}
-
-function nestedEvidenceViews(
-  session: ImportReviewSession,
-  objectId: string,
-  sourceIds?: ReadonlySet<string>,
-  codepointsBySource: SourceCodepointCache = new Map(),
-): ImportReviewEvidenceView[] {
-  const sources = new Map(
-    (session.previewState.importSources ?? []).map((source) => [source.id, source]),
-  );
-  const result: ImportReviewEvidenceView[] = [];
-
-  for (const entry of session.previewState.importTargetEvidence ?? []) {
-    if (entry.objectId !== objectId) continue;
-    const source = sources.get(entry.sourceId);
-    if (!source || (sourceIds && !sourceIds.has(source.id))) continue;
-    const quote = quoteContext(
-      source.snapshot.text,
-      entry,
-      sourceCodepoints(source, codepointsBySource),
-    );
-    if (!quote.exact) continue;
-
-    const targetLabel =
-      entry.target.kind === "geography"
-        ? "Geografia"
-        : entry.target.kind === "operator_contact"
-          ? "Kontakt operatora"
-          : entry.target.kind === "funding"
-            ? "Finansowanie"
-            : entry.target.kind === "file_source"
-              ? "Plik"
-              : entry.target.kind === "document"
-                ? "Dokument legacy"
-                : entry.target.kind;
-
-    result.push({
-      id: `${entry.objectId}:${entry.target.kind}:${entry.targetImportKey ?? entry.target.id}:${entry.field}:${entry.id}`,
-      field: `__nested__:${entry.target.kind}:${entry.field}`,
-      fieldLabel: `${targetLabel} · ${entry.field}`,
-      rawValue: entry.rawValue,
-      ...(source.url ? { sourceUrl: source.url } : {}),
-      sourceType: source.type,
-      ...quote,
-    });
+  for (const [field, entries] of Object.entries(object.evidence ?? {}))
+    entries.forEach((proof, index) => add(proof, `${object.id}:${field}:${index}`, { objectId: object.id, field, index }));
+  for (const proof of state.importTargetEvidence ?? []) {
+    if (proof.objectId !== object.id) continue;
+    add(proof, `${object.id}:${proof.target.kind}:${proof.id}`, {
+      objectId: object.id, field: proof.field, target: proof.target, id: proof.id,
+    }, proof.targetImportKey);
   }
-
-  return result;
+  return views;
 }
 
 export function allImportReviewEvidenceViews(
@@ -368,10 +343,7 @@ export function allImportReviewEvidenceViews(
     const object = session.previewState.objects.find(
       (entry) => entry.id === objectId,
     );
-    return [
-      ...evidenceViews(session, object, sourceIds, codepointsBySource),
-      ...nestedEvidenceViews(session, objectId, sourceIds, codepointsBySource),
-    ];
+    return evidenceViews(session, object, sourceIds, codepointsBySource);
   });
 }
 
@@ -548,6 +520,7 @@ function documentViews(
         isOperatorTemplate,
         ...(physicalFile
           ? {
+              physicalFileId: physicalFile.id,
               physicalFileName:
                 physicalFile.display_name?.trim() || physicalFile.name,
               physicalFileUrl: physicalFile.url,
@@ -619,6 +592,8 @@ export function importReviewView(
       files: [],
       documents: [],
       financing: [],
+      geography: [],
+      contacts: [],
     };
   }
 
@@ -661,6 +636,18 @@ export function importReviewView(
     files: fileViews(session, object),
     documents: documentViews(session, object),
     financing: financingViews(session, object),
+    geography: (session.previewState.geographies ?? []).filter((row) => row.objectId === object?.id)
+      .map((row) => {
+        const operator = session.previewState.objects.find((entry) => entry.id === row.operatorId);
+        return {
+          id: row.id,
+          label: `${geographyRoles[row.role]} · ${row.name}`,
+          details: [geographyTypes[row.type], row.terytCode ?? row.nutsCode,
+            operator && BurbotCore.displayName(operator)].filter(Boolean).join(" · "),
+        };
+      }),
+    contacts: (session.previewState.operatorContacts ?? []).filter((row) => row.objectId === object?.id)
+      .map((row) => ({ id: row.id, label: BurbotOperatorContacts.kinds[row.kind], details: row.value })),
   };
 }
 
@@ -702,6 +689,7 @@ export function editImportReviewObjectField(
     value = target.id;
   }
 
+  const previous = object.values[field];
   object.values[field] = BurbotCore.coerceField(
     value,
     definition,
@@ -711,7 +699,7 @@ export function editImportReviewObjectField(
 
   // Once the reviewer changes a value manually, imported evidence no longer
   // proves that value. Keeping it would make review visually misleading.
-  if (object.evidence?.[field]) {
+  if (object.evidence?.[field] && !sameEvidenceValue(previous, object.values[field])) {
     delete object.evidence[field];
     if (!Object.keys(object.evidence).length) delete object.evidence;
   }
@@ -735,8 +723,9 @@ export function editImportReviewFinancingField(
   if (!row) throw new Error("Wariant finansowania nie istnieje.");
   const definition = BurbotFunding.fields[field];
   if (!definition) throw new Error(`Unknown financing field ${field}.`);
+  const previous = row[field];
   row[field] = BurbotCore.coerceField(input, definition, session.previewState);
-  session.previewState.importTargetEvidence = (
+  if (!sameEvidenceValue(previous, row[field])) session.previewState.importTargetEvidence = (
     session.previewState.importTargetEvidence ?? []
   ).filter(
     (entry) =>
@@ -773,6 +762,9 @@ export function removeImportReviewFinancing(
   if (session.previewState.financingRules.length === before) {
     throw new Error("Wariant finansowania nie istnieje.");
   }
+  session.previewState.importTargetEvidence = session.previewState.importTargetEvidence?.filter(
+    (entry) => entry.objectId !== object.id || entry.target.kind !== "funding" || entry.target.id !== financingId,
+  );
   touch(session, object, now);
 }
 
@@ -790,6 +782,9 @@ export function removeImportReviewFile(
   if (session.previewState.fileSources.length === before) {
     throw new Error("Plik nie istnieje.");
   }
+  session.previewState.importTargetEvidence = session.previewState.importTargetEvidence?.filter(
+    (entry) => entry.objectId !== object.id || entry.target.kind !== "file_source" || entry.target.id !== fileId,
+  );
   for (const requirement of session.previewState.documentRequirements ?? []) {
     if (requirement.objectId !== object.id) continue;
     requirement.source_file_source_ids = (
@@ -819,28 +814,19 @@ function referencedObjects(
   return result;
 }
 
+function sourceKey(sourceById: Map<string, ImportedSource>, id: string): string {
+  const source = sourceById.get(id);
+  if (!source) throw new Error(`Missing import source ${id}.`);
+  return source.importKey;
+}
+
 function portableEvidence(
   object: LegacyStoredObject,
   sourceById: Map<string, ImportedSource>,
 ) {
-  if (!object.evidence) return undefined;
-  const evidence: Record<string, Array<Record<string, unknown>>> = {};
-  for (const [field, entries] of Object.entries(object.evidence)) {
-    evidence[field] = entries.map((entry) => {
-      const source = sourceById.get(entry.sourceId);
-      if (!source) throw new Error(`Missing import source ${entry.sourceId}.`);
-      return {
-        source: source.importKey,
-        char_start: entry.charStart,
-        char_end: entry.charEnd,
-        raw_value: entry.rawValue,
-        ...(Object.prototype.hasOwnProperty.call(entry, "normalizedValue")
-          ? { normalized_value: entry.normalizedValue }
-          : {}),
-      };
-    });
-  }
-  return evidence;
+  return Object.fromEntries(Object.entries(object.evidence ?? {}).map(([field, entries]) =>
+    [field, entries.map((entry) => portableProof(entry, (id: string) => sourceKey(sourceById, id)))],
+  ));
 }
 
 function portableTargetEvidence(
@@ -849,26 +835,10 @@ function portableTargetEvidence(
   target: { kind: string; id: string },
   sourceById: Map<string, ImportedSource>,
 ) {
-  const evidence: Record<string, Array<Record<string, unknown>>> = {};
+  const evidence: Record<string, Array<Record<string, unknown>>> = Object.create(null);
   for (const entry of state.importTargetEvidence ?? []) {
-    if (
-      entry.objectId !== objectId ||
-      entry.target.kind !== target.kind ||
-      String(entry.target.id) !== String(target.id)
-    ) {
-      continue;
-    }
-    const source = sourceById.get(entry.sourceId);
-    if (!source) throw new Error(`Missing import source ${entry.sourceId}.`);
-    (evidence[entry.field] ||= []).push({
-      source: source.importKey,
-      char_start: entry.charStart,
-      char_end: entry.charEnd,
-      raw_value: entry.rawValue,
-      ...(Object.prototype.hasOwnProperty.call(entry, "normalizedValue")
-        ? { normalized_value: entry.normalizedValue }
-        : {}),
-    });
+    if (entry.objectId === objectId && entry.target.kind === target.kind && String(entry.target.id) === target.id)
+      (evidence[entry.field] ??= []).push(portableProof(entry, (id: string) => sourceKey(sourceById, id)));
   }
   return Object.keys(evidence).length ? evidence : undefined;
 }
@@ -999,13 +969,15 @@ export function buildImportApprovalPlan(
   objectId: string,
   existingState?: LegacyStorageState,
 ): ImportApprovalPlan {
+  const originalObject = session.previewState.objects.find((entry) => entry.id === objectId);
+  session = acceptedReviewValues(session, objectId);
   const object = session.previewState.objects.find((entry) => entry.id === objectId);
   if (!object?.importKey) throw new Error("Imported object not found.");
   if (session.statusByObjectId[objectId] === "APPROVED") {
     throw new Error("This imported object is already approved.");
   }
 
-  const existingMatch = importIdentityIndex(existingState?.objects ?? [])(object);
+  const existingMatch = importIdentityIndex(existingState?.objects ?? [])(originalObject ?? object);
   if (existingMatch.issue) throw new Error(existingMatch.issue);
   const existingTarget = existingMatch.target;
   const references = referencedObjects(session, object);
@@ -1074,10 +1046,10 @@ export function buildImportApprovalPlan(
   const usedSourceIds = new Set(
     Object.values(object.evidence ?? {})
       .flat()
-      .map((entry) => entry.sourceId),
+      .flatMap((entry) => entry.sourceId ? [entry.sourceId] : []),
   );
   for (const entry of session.previewState.importTargetEvidence ?? []) {
-    if (entry.objectId === object.id) usedSourceIds.add(entry.sourceId);
+    if (entry.objectId === object.id && entry.sourceId) usedSourceIds.add(entry.sourceId);
   }
 
   const selectedFiles = (session.previewState.fileSources ?? []).filter(
@@ -1168,7 +1140,7 @@ export function buildImportApprovalPlan(
         intended_use: row.purpose,
         client_requirement: requirementLabel(row.requirement),
         signature_requirement: signatureLabel(row.signature_requirement),
-        ...(row.requirement === "CONDITIONAL" ? { condition: row.condition } : {}),
+        ...((withoutTemplate || row.requirement === "CONDITIONAL") ? { condition: row.condition } : {}),
         ...(withoutTemplate ? {
           delivery_stage: row.delivery_stage,
           responsibility: row.responsibility,
@@ -1269,7 +1241,7 @@ export function buildImportApprovalPlan(
     );
     const evidence = rawEvidence
       ? Object.fromEntries(Object.entries(rawEvidence).filter(
-          ([field]) => physicalMetadataFields.has(field) && field in metadata,
+          ([field]) => field === "url" || (physicalMetadataFields.has(field) && field in metadata),
         ))
       : undefined;
 
@@ -1308,12 +1280,7 @@ export function buildImportApprovalPlan(
       key: source.importKey,
       type: source.type,
       ...(source.url ? { url: source.url } : {}),
-      snapshot: {
-        text: source.snapshot.text,
-        ...(source.snapshot.capturedAt ? { captured_at: source.snapshot.capturedAt } : {}),
-        ...(source.snapshot.contentHash ? { content_hash: source.snapshot.contentHash } : {}),
-        ...(source.snapshot.parserVersion ? { parser_version: source.snapshot.parserVersion } : {}),
-      },
+      snapshot: portableSnapshot(source.snapshot),
     };
   });
 
@@ -1465,7 +1432,7 @@ export function buildImportApprovalPlan(
     operatorReferencePatches,
     existingReferenceLinks,
     temporaryDependencyImportKeys: [...dependencyMap.keys()],
-    document: {
+    document: finishPortableEvidence({
       version: 1,
       offset_unit: "unicode_codepoint",
       sources,
@@ -1501,7 +1468,7 @@ export function buildImportApprovalPlan(
             : {}),
         },
       ],
-    },
+    }),
   };
 }
 

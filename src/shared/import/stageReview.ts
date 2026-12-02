@@ -1,11 +1,14 @@
 import { stable } from "../commits/review";
-import { ImportSourcePool, evidenceIdentity, mergeImportEvidence, nestedEvidenceValue } from "./approvalEvidence";
+import { ImportSourcePool } from "./approvalEvidence";
+import { staleEvidence } from "./evidenceTargets";
+import { mergeProofs } from "./provenance.js";
 import { geographyConditionKey, geographyFields } from "../domain/geography.js";
 import { importDocumentIntoState } from "./format";
 import type { ImportApprovalPlan } from "./review";
 import type {
   LegacyStorageState,
   LegacyStoredObject,
+  ImportedTargetEvidence,
   LegacyStoredRule,
 } from "../types/legacy-storage";
 
@@ -192,6 +195,7 @@ function stageExistingObjectUpdate(
 
   sources.adopt(importedState);
   if (sources.sources.length) state.importSources = sources.sources;
+  const canonicalSourceId = (id: string) => sources.canonical(id)?.id ?? id;
 
   const referenceByField = new Map(
     plan.referencePatches.map((patch) => [patch.field, patch.targetObjectId]),
@@ -217,7 +221,7 @@ function stageExistingObjectUpdate(
 
     const incoming = importedObject.evidence?.[field] ?? [];
     const retained = changed ? [] : target.evidence?.[field] ?? [];
-    const proofs = mergeImportEvidence(retained, incoming, sources);
+    const proofs = mergeProofs(retained, incoming, canonicalSourceId);
     if (proofs.length) (target.evidence ||= {})[field] = proofs;
     else if (target.evidence) delete target.evidence[field];
   }
@@ -425,7 +429,9 @@ function stageExistingObjectUpdate(
             importedFile[field];
         }
       }
-      if (targetFile.client_requirement !== "Warunkowy") delete targetFile.condition;
+      if (targetFile.client_requirement !== "Warunkowy") {
+        delete targetFile.condition;
+      }
     } else {
       targetFile = {
         ...importedFile,
@@ -625,7 +631,8 @@ function stageExistingObjectUpdate(
       row.original_file_source_id = mappedFileId;
     } else {
       const oldFile = state.fileSources?.find((file) => file.id === row.original_file_source_id);
-      if (oldFile && oldFile.importKey === importedRow.importKey) replacedTemplates.add(oldFile.id);
+      if (oldFile && oldFile.importKey === importedRow.importKey)
+        replacedTemplates.add(oldFile.id);
       delete row.original_file_source_id;
     }
 
@@ -661,37 +668,38 @@ function stageExistingObjectUpdate(
       String(row.id),
     );
   }
-
   if (replacedTemplates.size) {
     const linked = new Set((state.documentRequirements ?? []).flatMap((row) =>
       [row.original_file_source_id, ...(row.source_file_source_ids ?? [])]));
     state.fileSources = state.fileSources?.filter((file) =>
       !replacedTemplates.has(file.id) || linked.has(file.id));
   }
-  const retained = (state.importTargetEvidence ?? []).filter((entry) =>
-    entry.objectId !== target.id ||
-    stable(nestedEvidenceValue(original, entry)) === stable(nestedEvidenceValue(state, entry)),
-  );
-  const proofKey = (entry: NonNullable<LegacyStorageState["importTargetEvidence"]>[number]) =>
-    stable([entry.objectId, entry.target, entry.field, evidenceIdentity(entry, sources)]);
-  const existingProofs = new Set(retained.map(proofKey));
+
+  staleEvidence(original, state, target.id, true);
+  const proofKey = (entry: ImportedTargetEvidence) => JSON.stringify([entry.target, entry.field]);
+  const byField = new Map<string, ImportedTargetEvidence[]>();
+  const unrelated = (state.importTargetEvidence ?? []).filter((entry) => entry.objectId !== target.id);
+  for (const entry of state.importTargetEvidence ?? []) {
+    if (entry.objectId === target.id) {
+      const key = proofKey(entry);
+      const entries = byField.get(key) ?? [];
+      entries.push(entry);
+      byField.set(key, entries);
+    }
+  }
   for (const evidence of importedState.importTargetEvidence ?? []) {
     if (evidence.objectId !== importedObject.id) continue;
-    const mappedTargetId = importedTargetIdMap.get(
-      `${evidence.target.kind}:${String(evidence.target.id)}`,
-    );
+    const mappedTargetId = importedTargetIdMap.get(ruleTargetKey(evidence.target));
     if (!mappedTargetId) continue;
-    const mapped = {
-      ...evidence,
-      objectId: target.id,
+    const mapped: ImportedTargetEvidence = {
+      ...evidence, objectId: target.id,
       target: { kind: evidence.target.kind, id: mappedTargetId },
     };
     const key = proofKey(mapped);
-    if (existingProofs.has(key)) continue;
-    existingProofs.add(key);
-    retained.push(mapped);
+    byField.set(key, mergeProofs(byField.get(key) ?? [], [mapped], canonicalSourceId));
   }
-  if (retained.length || state.importTargetEvidence) state.importTargetEvidence = retained;
+  if (byField.size || state.importTargetEvidence)
+    state.importTargetEvidence = [...unrelated, ...[...byField.values()].flat()];
 
   replaceReviewedRules(
     state,

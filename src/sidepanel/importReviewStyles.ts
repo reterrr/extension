@@ -1,6 +1,39 @@
 const style = document.createElement("style");
 style.dataset.burbotImportReviewStyles = "true";
 style.textContent = `
+  .import-review-citations {
+    display: grid;
+    gap: 8px;
+  }
+  .import-review-citation {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+    padding: 9px;
+    border: 1px solid #dfe7df;
+    border-radius: 8px;
+    overflow-wrap: anywhere;
+  }
+  .import-review-citation[data-value-status="conflict"] {
+    border-color: #bf7b4e;
+  }
+  .import-review-citation small {
+    color: #526157;
+  }
+  .import-review-citation blockquote {
+    margin: 0;
+    border-inline-start: 2px solid #aebfb4;
+    padding-inline-start: 7px;
+    white-space: pre-wrap;
+  }
+  .import-review-citation p {
+    margin: 0;
+  }
+  .import-review-citation-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
   .workspace-mode-tabs {
     display: flex;
     gap: 6px;
@@ -135,7 +168,10 @@ style.textContent = `
     font-size: 17px;
     line-height: 1.25;
   }
-
+  .import-review-value-action {
+    justify-self: start;
+    align-self: flex-start;
+  }
   .import-review-sources {
     display: flex;
     flex-wrap: wrap;

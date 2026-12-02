@@ -1,3 +1,4 @@
+import { uniqueEvidenceStart } from "./evidence-quote";
 import { selectorColor } from "../shared/selectorPalette";
 
 type ReviewHighlight = {
@@ -6,6 +7,7 @@ type ReviewHighlight = {
   prefix: string;
   suffix: string;
   colorKey: string;
+  strict?: boolean;
 };
 
 type ReviewMessage = {
@@ -240,6 +242,10 @@ function resolveBestRange(index: IndexedText, highlight: ReviewHighlight): Range
   const exact = clean(highlight.exact);
   const prefix = clean(highlight.prefix);
   const suffix = clean(highlight.suffix);
+  if (highlight.strict) {
+    const start = uniqueEvidenceStart(index.text, { exact, prefix, suffix });
+    return start === undefined ? null : rangeAt(index, start, exact.length);
+  }
   const positions = occurrences(index.text, exact);
   if (!positions.length || !exact) return null;
   if (positions.length === 1) return rangeAt(index, positions[0], exact.length);

@@ -1,3 +1,7 @@
+import { isAiImport } from "../shared/import/provenance.js";
+import { resolveImportEvidence } from "../shared/import/resolveEvidence";
+import { createBrowserSourceReader } from "./aiImportSources";
+import { readWorkspaceState } from "./workspaceData";
 import { createImportReviewSession, importReviewView } from "../shared/import/review";
 import {
   readImportReview,
@@ -40,6 +44,14 @@ if (button && input && notice) {
         () => crypto.randomUUID(),
         new Date().toISOString(),
       );
+      if (isAiImport(document)) {
+        notice.textContent = "Sprawdzam cytaty w dostępnych źródłach…";
+        const workspace = await readWorkspaceState(true).catch(() => undefined);
+        await resolveImportEvidence(session.previewState, {
+          available: workspace?.importSources,
+          capture: createBrowserSourceReader(),
+        });
+      }
       await writeImportReview(session);
       const view = importReviewView(session);
       notice.textContent = `Załadowano ${view.objects.length} obiektów do review. Nic nie trafiło jeszcze do commita.`;

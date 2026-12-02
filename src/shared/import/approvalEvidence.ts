@@ -1,5 +1,5 @@
 import { stable } from "../commits/review";
-import { geographyConditionKey } from "../domain/geography.js";
+import { sourceVersionMetadata } from "./provenance.js";
 import type {
   ImportedEvidence,
   ImportedSource,
@@ -31,8 +31,7 @@ export class ImportSourcePool {
   }
 
   private versionsFor(source: ImportedSource) {
-    const { text: _text, ...version } = source.snapshot;
-    const identity = stable([source.type, source.url, version]);
+    const identity = JSON.stringify(sourceVersionMetadata(source));
     let versions = this.versions.get(identity);
     if (!versions) this.versions.set(identity, (versions = new Map()));
     return versions;
@@ -99,51 +98,4 @@ export function evidenceIdentity(
     });
   }
   return stable(proof);
-}
-
-export function mergeImportEvidence<T extends ImportedEvidence>(
-  existing: T[],
-  incoming: T[],
-  sources: ImportSourcePool,
-): T[] {
-  const keys = new Set(
-    existing.map((proof) => evidenceIdentity(proof, sources)),
-  );
-  const result = [...existing];
-  for (const entry of incoming) {
-    const key = evidenceIdentity(entry, sources);
-    if (keys.has(key)) continue;
-    keys.add(key);
-    result.push(entry);
-  }
-  return result;
-}
-
-const collections = {
-  funding: "financingRules",
-  geography: "geographies",
-  document: "documentRequirements",
-  file_source: "fileSources",
-  operator_contact: "operatorContacts",
-} as const;
-
-export function nestedEvidenceValue(
-  state: LegacyStorageState,
-  entry: ImportedTargetEvidence,
-) {
-  const key = collections[entry.target.kind as keyof typeof collections];
-  const row = (key ? (state[key] ?? []) : []).find(
-    (row) =>
-      row.objectId === entry.objectId &&
-      (row.id === entry.target.id ||
-        ("document_type_key" in row &&
-          row.document_type_key === entry.target.id)),
-  );
-  if (!row) return undefined;
-  if (key === "geographies" && entry.field === "value") {
-    return geographyConditionKey(
-      row as NonNullable<LegacyStorageState["geographies"]>[number],
-    );
-  }
-  return (row as unknown as Record<string, unknown>)[entry.field];
 }

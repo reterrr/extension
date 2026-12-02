@@ -1,4 +1,5 @@
-import type { LegacyStorageState } from "./legacy-storage";
+import type { EvidenceLocation } from "../import/resolveEvidence";
+import type { ImportProvenance, LegacyStorageState } from "./legacy-storage";
 
 export type ImportReviewObjectStatus = "PENDING" | "APPROVED" | "REJECTED";
 export type ImportReviewEditorType = "text" | "number" | "date" | "time" | "select";
@@ -15,6 +16,7 @@ export interface ImportReviewSession {
   importedFieldsByObjectId: Record<string, string[]>;
   importedFinancingFieldsByObjectId: Record<string, Record<string, string[]>>;
   selectedObjectId: string | null;
+  excludedFields?: EvidenceLocation[];
 }
 
 export interface ImportReviewEditorOption {
@@ -42,6 +44,19 @@ export interface ImportReviewEvidenceView {
   exact: string;
   prefix: string;
   suffix: string;
+  provenance?: ImportProvenance;
+  value?: string;
+  location?: {
+    objectId: string;
+    field: string;
+    index?: number;
+    id?: string;
+    target?: { kind: string; id: string };
+  };
+  targetImportKey?: string;
+  sourceHash?: string;
+  charStart?: number;
+  charEnd?: number;
 }
 
 export interface ImportReviewFileView {
@@ -80,6 +95,7 @@ export interface ImportReviewDocumentView {
   label: string;
   fields: ImportReviewDocumentFieldView[];
   isOperatorTemplate: boolean;
+  physicalFileId?: string;
   physicalFileName?: string;
   physicalFileUrl?: string;
 }
@@ -121,4 +137,6 @@ export interface ImportReviewView {
   files: ImportReviewFileView[];
   documents: ImportReviewDocumentView[];
   financing: ImportReviewFinancingView[];
+  geography: { id: string; label: string; details: string }[];
+  contacts: { id: string; label: string; details: string }[];
 }

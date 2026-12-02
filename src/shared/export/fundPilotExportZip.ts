@@ -1,3 +1,4 @@
+import { hasTextEvidence } from "../import/provenance.js";
 import { geographyFields } from "../domain/geography.js";
 import "../domain/schema.js";
 import {
@@ -907,46 +908,26 @@ function resolvedRecruitmentState(
     ...(file.copiedAt ? { copied_at: file.copiedAt } : {}),
   }));
 
-  const evidence = Object.fromEntries(
-    Object.entries(recruitment.evidence ?? {}).map(([field, proofs]) => [
-      externalFieldName(field),
-      proofs.map((proof) => ({
-        source: resolvedEvidenceSource(state, proof.sourceId),
-        char_start: proof.charStart,
-        char_end: proof.charEnd,
-        raw_value: proof.rawValue,
-        ...(Object.prototype.hasOwnProperty.call(proof, "normalizedValue")
-          ? {
-              normalized_value: resolvedEvidenceValue(
-                state,
-                field,
-                proof.normalizedValue,
-              ),
-            }
-          : {}),
-      })),
-    ]),
-  );
+  const exportProof = (proof: import("../types/legacy-storage").ImportedEvidence, field: string) => ({
+    ...(proof.sourceId ? { source: resolvedEvidenceSource(state, proof.sourceId) } : {}),
+    ...(!hasTextEvidence(proof) ? { kind: proof.kind } : {
+      char_start: proof.charStart,
+      char_end: proof.charEnd,
+      raw_value: proof.rawValue,
+      ...(Object.hasOwn(proof, "normalizedValue")
+        ? { normalized_value: resolvedEvidenceValue(state, field, proof.normalizedValue) }
+        : {}),
+    }),
+    ...(proof.provenance ? { provenance: proof.provenance } : {}),
+  });
+  const evidence = Object.fromEntries(Object.entries(recruitment.evidence ?? {}).map(([field, proofs]) => [
+    externalFieldName(field), proofs.map((proof) => exportProof(proof, field)),
+  ]));
 
-  const targetEvidence = scopedRows(
-    state.importTargetEvidence,
-    recruitment.id,
-  ).map((proof) => ({
+  const targetEvidence = scopedRows(state.importTargetEvidence, recruitment.id).map((proof) => ({
     field: externalFieldName(proof.field),
     target: resolvedTarget(state, proof.target, packagePaths),
-    source: resolvedEvidenceSource(state, proof.sourceId),
-    char_start: proof.charStart,
-    char_end: proof.charEnd,
-    raw_value: proof.rawValue,
-    ...(Object.prototype.hasOwnProperty.call(proof, "normalizedValue")
-      ? {
-          normalized_value: resolvedEvidenceValue(
-            state,
-            proof.field,
-            proof.normalizedValue,
-          ),
-        }
-      : {}),
+    ...exportProof(proof, proof.field),
   }));
 
   const fieldEvidence = scopedRows(state.fieldEvidence, recruitment.id).map(
@@ -999,10 +980,10 @@ function resolvedRecruitmentState(
   const sourceIds = new Set<string>();
   const sourceKeys = new Set<string>();
   for (const proofs of Object.values(recruitment.evidence ?? {})) {
-    for (const proof of proofs) sourceIds.add(String(proof.sourceId));
+    for (const proof of proofs) if (proof.sourceId) sourceIds.add(proof.sourceId);
   }
   for (const proof of scopedRows(state.importTargetEvidence, recruitment.id)) {
-    sourceIds.add(String(proof.sourceId));
+    if (proof.sourceId) sourceIds.add(proof.sourceId);
   }
   for (const file of scopedRows(state.fileSources, recruitment.id)) {
     if (file.sourceImportKey) sourceKeys.add(String(file.sourceImportKey));

@@ -79,7 +79,83 @@ That example is covered by the import-review tests so its offsets, references, f
 }
 ```
 
-## Object fields relevant to AI import
+## AI Import v1
+
+The same **Import JSON** action accepts AI Import v1 with the business fields and stable keys described below. An AI input typically needs the object data and one or more citations. Burbot resolves the quote and calculates the range from source text.
+
+```json
+{
+  "format": "burbot-ai-import",
+  "version": 1,
+  "objects": [
+    {
+      "key": "project-1",
+      "type": "project",
+      "data": { "name": "Generator Kompetencji 3.0" },
+      "evidence": {
+        "name": [
+          {
+            "url": "https://example.org/project",
+            "quote": "Generator Kompetencji 3.0",
+            "mode": "copy"
+          }
+        ]
+      }
+    }
+  ]
+}
+```
+
+Attach citations to their values in `evidence` on objects, financing variants, files, document requirements, geography and contacts. Geography uses `evidence.value` for the canonical identity declared by `type`, `name`, `terytCode` and, where applicable, `nutsCode`. A physical attachment can use `files[].url` directly and optionally `source_page_url`. Use `file_type` when the URL has no recognized extension. A requirement without an operator template uses `files[].without_template: true`. Each document has one canonical entry in `files`.
+
+| Citation field | Meaning |
+| --- | --- |
+| `url` | Absolute HTTP(S) URL. Advanced input can declare a source by `key` and supply `evidence[].source` to identify it. |
+| `quote` | Exact text as it appears in the source. Required for `copy` and `interpret`. |
+| `mode` | `copy` checks the value using the target field's normal coercion. `reference` records supporting material and can use a URL alone. `interpret` preserves the quote and keeps the inferred value subject to review. The default is `reference`. |
+| `page`, `section`, `prefix`, `suffix` | Optional location hints. `page` starts at 1. `section` can identify a heading such as `§ 5`. Prefix and suffix are adjacent context. |
+| `explanation`, `claimed_value` | Optional explanation and value asserted by the citation. The imported business value always comes from the business field. |
+| `char_start`, `char_end`, `content_hash` | Optional advanced hints. Ranges must match the exact quote. A hash limits matching to snapshots with that recorded hash. |
+
+Burbot reuses matching imported snapshots and can read rendered HTML from a matching Firefox tab in the current window using that tab's session. Open an inaccessible source in Firefox and use **Sprawdź ponownie** in Import Review. Resolution uses the exact URL identity, retaining query parameters and fragment routes. A known snapshot includes its real text and any available timestamp, hash and parser metadata. Multiple eligible stored versions require a pinned version or a current browser capture to disambiguate.
+
+Automatic PDF extraction uses PDF.js on eligible URLs already open in Firefox with a normal session, up to 10 MiB and 200 pages. It disallows redirects, literal IP addresses and local hostnames. Cached or supplied snapshots can back PDF, DOCX and other formats. Scanned PDFs require an existing text or OCR snapshot. If page boundaries are unavailable, a supplied page number is displayed as a hint. Only a verified boundary establishes the matched page.
+
+Quote resolution has five states.
+
+- `resolved` means the exact source substring was verified.
+- `ambiguous` means multiple occurrences or source versions remain possible.
+- `not_found` means the available version has no occurrence consistent with the quote and hints.
+- `unavailable` means the source text was unavailable for this check.
+- `reference_only` means a URL was supplied without a quote.
+
+Interpretation, conflict and copy validation are tracked separately. A verified quote can accompany a value that needs review or conflicts with the source. Import Review keeps all citations, offers per-value inclusion for ordinary fields and financing, and offers row inclusion for documents, attachments, geography and contacts. After approval into View, a verified HTML copy can be used to create an inactive draft for a supported field. The draft uses the existing selector editor for inspection and activation.
+
+[Full AI Import example](../examples/ai-import-v1.example.json) · [AI analysis prompt](../import/import.md)
+
+## Optional Portable v1 provenance
+
+A verified citation remains a standard `evidence` entry with its original `source`, `char_start`, `char_end` and `raw_value`. It can include `provenance` for its URL, mode, hints and explanation. The importer revalidates the range and calculates the quote and value statuses from the snapshot and business value.
+
+An unverified citation is written separately under `source_references` on the same business object or row. It retains the URL, mode, resolution status, supplied quote and optional hints. A reference can also include a `source` key to identify a known snapshot. When available, `checked_snapshot` records the capture timestamp, hash and parser metadata of the version examined for an unresolved quote. A URL-only example is shown below.
+
+```jsonc
+"source_references": {
+  "funding_conditions": [
+    {
+      "url": "https://example.org/regulamin.pdf",
+      "mode": "reference",
+      "status": "reference_only"
+    }
+  ]
+}
+```
+
+PDF snapshots can optionally store `snapshot.pages`. Each `{ "page": 7, "start": 80, "end": 122 }` entry sets a 1-based page number and a zero-based, end-exclusive Unicode code-point range in the exact snapshot text. Pages and ranges are ordered and non-overlapping.
+
+All three additions are optional in Portable v1. Previous Burbot importers read the existing business values and strict evidence and ignore the optional metadata. With a current importer the references survive View, Commit, SQLite reload, export and reimport. The SQLite service stores these entries in the existing JSON evidence columns. No database migration or backend sync protocol change is required.
+
+## Object fields relevant to import
 
 AI should output only values that are actually known from the sources. It does **not** need to invent empty keys. Import Review is schema-driven and shows the same normal fields as Workspace even when they are absent from `objects[].data`; omitted fields appear as `Nie ustawiono`.
 
@@ -198,7 +274,7 @@ Rules:
 - `without_template: true` — means the requirement exists but no operator-provided file/template exists. In that case `source` must be omitted.
 - `source_page` — optional page source for a physical file.
 - `name` — legacy input only; use `metadata.display_name` in new imports.
-- `metadata` — classification for the same document. Workflow fields `delivery_stage`, `responsibility` and `required_evidence` apply only to `without_template: true`.
+- `metadata` — classification for the same document. The `condition` field applies to conditional documents regardless of whether an operator template exists; workflow fields `delivery_stage`, `responsibility` and `required_evidence` apply only to `without_template: true`.
 - `evidence` — evidence for supplied metadata fields.
 
 Supported physical source types are `DOC`, `DOCX`, `PDF`, `XLSX`, `PNG`, `JPG`, `JPEG`, `ZIP`, `RAR`, `7Z`, `TAR`, `GZ`, `TGZ`.
@@ -210,7 +286,7 @@ Current metadata fields:
 - `has_fields`;
 - `intended_use`;
 - `client_requirement`: `Obowiązkowy`, `Warunkowy`, `Informacyjny`;
-- `condition` — when `client_requirement` is `Warunkowy`, for both documents with an operator template and requirements without one;
+- `condition` — when `client_requirement` is `Warunkowy`, for both operator templates and documents without templates; required for complete conditional-document classification;
 - `delivery_stage` — only for `without_template: true`;
 - `responsibility`: `FUNDPILOT`, `CLIENT`, `SHARED` — only for `without_template: true`;
 - `required_evidence` — only for `without_template: true`;
@@ -299,6 +375,8 @@ The import first enters **Import Review**. The comparison uses the current View 
 
 **Akceptuj wszystkie** opens a preview of the entire pending batch. On confirmation, the importer resolves dependencies and stages the objects in View. The draft and Import Review statuses are saved together. If any object is blocked, resolve the listed problems and refresh the preview. Commit to SQLite remains a separate action in **Zapis zmian**.
 
+You can omit individual values or rows before approval.
+
 Approval stages the selected object into the active commit. If the imported object matches an object already present in the active commit (stable import key / object ID, or the supported Project-number / Operator-NIP identity fallback), approval updates that existing object **in place** instead of creating a duplicate.
 
 For an in-place update:
@@ -309,7 +387,7 @@ For an in-place update:
 - existing financing fields omitted by AI are preserved;
 - files are matched by stable key, with a URL match for imports without an existing key;
 - document requirements are upserted by their stable `key`; operator-template and source-file links are remapped to the target object's file records;
-- imported evidence/sources are attached to the updated values;
+- imported evidence and source references are attached to the approved values. Existing provenance for unchanged values is retained. A value change invalidates prior evidence for that field;
 - the existing object's internal ID remains unchanged.
 
 The final database commit assigns `last_checked_at` to new or changed objects.

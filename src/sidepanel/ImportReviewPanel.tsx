@@ -1,4 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { evidenceUrl, sourceIdentity } from "../shared/import/provenance.js";
+import { resolveImportEvidence, type EvidenceLocation } from "../shared/import/resolveEvidence";
+import { canExcludeReviewField, reviewFieldKey, setReviewFieldExcluded } from "../shared/import/reviewSelection";
+import { createBrowserSourceReader } from "./aiImportSources";
+import { ImportReviewEvidence } from "./ImportReviewEvidence";
 import { publishUiState } from "../shared/api/storage";
 import { readImportApprovalState, persistImportApproval } from "../shared/import/approvalStore";
 import { prepareBulkImport } from "../shared/import/bulkApproval";
@@ -29,6 +34,7 @@ import {
 } from "../shared/search/objectView.js";
 import type {
   ImportReviewSession,
+  ImportReviewEvidenceView,
   ImportReviewView,
 } from "../shared/types/importReview";
 import {
@@ -89,7 +95,8 @@ async function sendReviewHighlights(
   );
   const highlights = allImportReviewEvidenceViews(session, sourceIds)
     .filter(
-      (entry) => entry.sourceUrl && comparableUrl(entry.sourceUrl) === activeUrl,
+      (entry) => entry.exact && entry.sourceType === "HTML" && entry.sourceUrl &&
+        (entry.provenance ? sourceIdentity(entry.sourceUrl) === sourceIdentity(tab.url) : comparableUrl(entry.sourceUrl) === activeUrl),
     )
     .map((entry) => ({
       id: entry.id,
@@ -97,6 +104,7 @@ async function sendReviewHighlights(
       prefix: entry.prefix,
       suffix: entry.suffix,
       colorKey: evidenceColorKey(entry),
+      ...(entry.provenance ? { strict: true } : {}),
     }));
 
   const message = {
@@ -174,9 +182,18 @@ async function waitForTabReady(
   });
 }
 
-async function openSource(url: string): Promise<void> {
+async function openSource(url: string, matchPage = false): Promise<browser.tabs.Tab> {
+  const safe = evidenceUrl(url);
+  const matches = (entry: browser.tabs.Tab) =>
+    matchPage ? entry.url === safe : sourceIdentity(entry.url) === sourceIdentity(safe);
   const tab = await activeTab();
-  if (tab?.id !== undefined) await browser.tabs.update(tab.id, { url });
+  if (tab && matches(tab)) return tab;
+  const known = (await browser.tabs.query({ currentWindow: true })).find((entry) =>
+    entry.id !== undefined && matches(entry),
+  );
+  return known?.id === undefined
+    ? browser.tabs.create({ url: safe, active: true })
+    : browser.tabs.update(known.id, { active: true });
 }
 
 async function focusFieldSource(
@@ -191,14 +208,8 @@ async function focusFieldSource(
     throw new Error("To pole nie ma źródła, do którego można przejść.");
   }
 
-  const tab = await activeTab();
-  if (!tab?.id) throw new Error("Nie udało się odnaleźć aktywnej karty.");
-
-  if (comparableUrl(tab.url ?? "") !== comparableUrl(evidence.sourceUrl)) {
-    await browser.tabs.update(tab.id, { url: evidence.sourceUrl });
-    await waitForTabReady(tab.id, evidence.sourceUrl);
-  }
-
+  const tab = await openSource(evidence.sourceUrl);
+  if (tab.id !== undefined && evidence.exact) await waitForTabReady(tab.id, evidence.sourceUrl);
   await sendReviewHighlights(session, evidence.id);
 }
 
@@ -623,6 +634,78 @@ export function ImportReviewPanel() {
     window.dispatchEvent(new CustomEvent("burbot:import-review-changed", { detail: { applied: true } }));
   }
 
+  async function evidenceAction(action: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try { await action(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+
+  function openCitation(entry: ImportReviewEvidenceView, highlight = false) {
+    return evidenceAction(async () => {
+      if (!entry.sourceUrl) return;
+      const url = new URL(evidenceUrl(entry.sourceUrl));
+      const page = entry.sourceType === "PDF" && entry.provenance?.matched_page;
+      if (page) url.hash = `page=${page}`;
+      const tab = await openSource(url.href, !!page);
+      if (highlight && session && tab.id !== undefined) {
+        await waitForTabReady(tab.id, url.href);
+        await sendReviewHighlights(session, entry.id);
+      }
+    });
+  }
+
+  function retryCitation(entry: ImportReviewEvidenceView) {
+    return evidenceAction(async () => {
+      if (!session || !entry.location || session.statusByObjectId[entry.location.objectId] !== "PENDING") return;
+      const next = structuredClone(session);
+      const workspace = await readWorkspaceState(true).catch(() => undefined);
+      await resolveImportEvidence(next.previewState, {
+        available: workspace?.importSources, capture: createBrowserSourceReader(),
+        only: entry.location, preferLive: true,
+      });
+      next.updatedAt = new Date().toISOString();
+      await writeImportReview(next, session);
+      setSession(next);
+    });
+  }
+
+  function toggleValue(location: EvidenceLocation, excluded: boolean) {
+    return evidenceAction(async () => {
+      if (!session) return;
+      const next = structuredClone(session);
+      setReviewFieldExcluded(next, location, excluded, new Date().toISOString());
+      await writeImportReview(next, session);
+      setSession(next);
+    });
+  }
+
+  function createCitationDraft(entry: ImportReviewEvidenceView) {
+    return evidenceAction(async () => {
+      const location = entry.location;
+      if (!session || !location || !entry.sourceUrl || session.statusByObjectId[location.objectId] !== "APPROVED") return;
+      const object = session.previewState.objects.find((row) => row.id === location.objectId);
+      const objectId = object?.importKey && session.approvedObjectIdByImportKey[object.importKey];
+      if (!objectId) throw new Error("Otwórz zatwierdzony obiekt w View.");
+      const tab = await openSource(entry.sourceUrl);
+      if (tab.id === undefined) throw new Error("Nie udało się otworzyć źródła.");
+      await waitForTabReady(tab.id, entry.sourceUrl);
+      const state = await readWorkspaceState(true);
+      const result = await browser.runtime.sendMessage({
+        type: "BURBOT_DATA", op: "SELECTOR_DRAFT_FROM_EVIDENCE",
+        objectId, field: location.field, expectedRevision: state.revision, tabId: tab.id,
+        url: entry.sourceUrl, rawValue: entry.rawValue, charStart: entry.charStart,
+        charEnd: entry.charEnd, sourceHash: entry.sourceHash,
+        ...(location.target ? { targetImportKey: entry.targetImportKey } : {}),
+      }) as { ok?: boolean; error?: string };
+      if (!result?.ok) throw new Error(result?.error ?? "Nie udało się utworzyć szkicu.");
+      const notice = document.getElementById("notice");
+      if (notice) notice.textContent = "Szkic jest dostępny w edytorze selektorów obiektu w View.";
+      requestWorkflowMode("view");
+    });
+  }
+
   async function approve() {
     if (!session?.selectedObjectId || busy) return;
     setBusy(true);
@@ -863,6 +946,19 @@ export function ImportReviewPanel() {
     ]),
   ];
 
+  const excludedValues = new Set(session.excludedFields?.map(reviewFieldKey));
+  function valueAction(field: string, label: string, target?: EvidenceLocation["target"]) {
+    if (!selected || selected.status !== "PENDING" || !session) return null;
+    const location = { objectId: selected.id, field, target };
+    if (!canExcludeReviewField(session, location)) return null;
+    const excluded = excludedValues.has(reviewFieldKey(location));
+    const action = excluded ? "Przywróć" : target && target.kind !== "funding" ? "Pomiń wiersz" : "Pomiń wartość";
+    return <button type="button" className="text-button import-review-value-action" disabled={busy}
+      aria-label={`${action} — ${label}`} onClick={() => void toggleValue(location, !excluded)}>
+      {action}
+    </button>;
+  }
+
   return (
     <section className="import-review-shell">
       {mode === "review" && (
@@ -976,10 +1072,19 @@ export function ImportReviewPanel() {
                   </div>
 
                   {selectedComparison && proposal && <ImportObjectComparison
-                    key={selected.id} comparison={selectedComparison} current={proposal.current}
+                    key={`comparison-${selected.id}`} comparison={selectedComparison} current={proposal.current}
                     proposed={proposal.approval.proposedState} committed={proposal.committed}
                   />}
-                  <details key={selected.id} className="import-review-original" open={showOriginalData}
+                  <ImportReviewEvidence
+                    session={session}
+                    entries={view.evidence}
+                    busy={busy}
+                    onOpen={(entry) => void openCitation(entry)}
+                    onHighlight={(entry) => void openCitation(entry, true)}
+                    onRetry={(entry) => void retryCitation(entry)}
+                    onDraft={(entry) => void createCitationDraft(entry)}
+                  />
+                  <details key={`original-${selected.id}`} className="import-review-original" open={showOriginalData}
                     onToggle={(event) => {
                       if (selectedComparison?.groups.length) {
                         setInspectedImportId(event.currentTarget.open ? selected.id : null);
@@ -1008,7 +1113,6 @@ export function ImportReviewPanel() {
                         <span className="eyebrow">DANE OBIEKTU</span>
                         <strong>{visibleFields.length} pól</strong>
                       </div>
-                      <small>Dane z importu są tylko do odczytu.</small>
                     </div>
                     <div className="import-review-fields">
                       {visibleFields.map((field) => {
@@ -1046,9 +1150,9 @@ export function ImportReviewPanel() {
                             <strong className="import-review-workspace-value">
                               {field.value || "Nie ustawiono"}
                             </strong>
+                            {field.editorValue !== "" && valueAction(field.field, field.label)}
                             {field.evidenceCount > 0 && hasSource && (
                               <div className="import-review-field-meta">
-                                <span>{field.value}</span>
                                 <button
                                   type="button"
                                   className="import-review-source-button"
@@ -1064,6 +1168,7 @@ export function ImportReviewPanel() {
                       })}
                     </div>
                   </section>
+
 
                   {view.files.length > 0 && (
                     <section className="import-review-section">
@@ -1104,6 +1209,7 @@ export function ImportReviewPanel() {
                               )}
                             </div>
                             <div className="import-review-card-actions">
+                              {valueAction("url", file.name, { kind: "file_source", id: file.id })}
                               <button
                                 type="button"
                                 className="text-button"
@@ -1174,6 +1280,9 @@ export function ImportReviewPanel() {
                                 </label>
                               )}
                             </div>
+                            {valueAction("label", documentRow.label, documentRow.physicalFileId
+                              ? { kind: "file_source", id: documentRow.physicalFileId }
+                              : { kind: "document", id: documentRow.id })}
                           </details>
                         ))}
                       </div>
@@ -1201,7 +1310,7 @@ export function ImportReviewPanel() {
                             </summary>
                             <div className="import-review-finance-fields">
                               {visibleFinancingFields(variant).map((field) => (
-                                <label
+                                <div
                                   key={field.field}
                                   className="import-review-workspace-field"
                                 >
@@ -1209,7 +1318,8 @@ export function ImportReviewPanel() {
                                   <strong className="import-review-workspace-value">
                                     {field.value || "Nie ustawiono"}
                                   </strong>
-                                </label>
+                                  {field.editorValue !== "" && valueAction(field.field, field.label, { kind: "funding", id: variant.id })}
+                                </div>
                               ))}
                             </div>
                           </details>
@@ -1217,6 +1327,24 @@ export function ImportReviewPanel() {
                       </div>
                     </section>
                   )}
+
+                  {([
+                    { label: "Geografia", kind: "geography", rows: view.geography },
+                    { label: "Kontakty", kind: "operator_contact", rows: view.contacts },
+                  ] as const).map(({ label, kind, rows }) => rows.length > 0 && (
+                    <section key={kind} className="import-review-section" aria-label={label}>
+                      <div className="import-review-section-heading"><h3>{label}</h3></div>
+                      <div className="import-review-fields">
+                        {rows.map((row) => (
+                          <div key={row.id} className="import-review-workspace-field">
+                            <strong>{row.label}</strong>
+                            <small>{row.details}</small>
+                            {valueAction("value", `${row.label} · ${row.details}`, { kind, id: row.id })}
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  ))}
 
                   </>}
                   </details>

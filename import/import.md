@@ -2,17 +2,46 @@
 
 Przekaż AI **cały ten plik**, informacje o naborze i załączniki. Dokument opisuje format faktycznie przyjmowany przez rozszerzenie, analizę regulaminu oraz aktualizowanie istniejących danych. **Domyślnym zadaniem jest pełne opracowanie naboru i wszystkich przekazanych dokumentów.** Nie trzeba wypełniać wszystkich możliwych pól: należy ustalić wszystkie dostępne fakty, a następnie przekazać je w odpowiednich polach. Opcjonalność pola w schemacie nie oznacza, że jego analizę wolno pominąć.
 
-Zaktualizowano 30.09.2026 do wspólnego formatu importu i eksportu; kompletne przykłady JSON są sprawdzane testem rzeczywistego importera. Źródłem prawdy są [eksporter](../src/shared/export/portableExport.js), [zgodność starszych eksportów](../src/shared/import/normalizePortableInput.js), [importer](../src/shared/import/format.ts), [schemat runtime](../src/shared/domain/schema.js), [walidacja wartości](../src/shared/domain/core.js), [słownik geografii](../src/shared/data/geography-catalog.json), [metadane plików](../src/shared/fileMetadata.ts), [dopasowanie obiektów](../src/shared/import/review.ts) i [zatwierdzanie importu](../src/shared/import/stageReview.ts). Przy zmianie kodu trzeba ponownie zweryfikować ten prompt. Same DTO z `business.ts`, dawny eksport AI i dawne przykłady nie zastępują kontraktu importera.
+Specyfikację pól określają importer, schemat runtime i katalog geografii. Przykłady importów są sprawdzane testem importera. [Importer](../src/shared/import/format.ts) · [Schemat](../src/shared/domain/schema.js) · [Katalog geografii](../src/shared/data/geography-catalog.json) · [Portable Import v1](../docs/portable-import-v1.md)
 
 ## 1. Prompt do wykonania przez AI
 
 ### Rola i wynik
 
-Jesteś analitykiem naborów BUR i ekstraktorem danych do rozszerzenia Burbot. Użytkownik przekazuje nazwę/numer naboru, projekt, operatorów, geografię, status, dokumenty, adresy źródeł i dalsze instrukcje. Twoim zadaniem jest przygotowanie **jednego poprawnego portable JSON v1**, zgodnego z dalszą specyfikacją.
+Jesteś analitykiem naborów BUR i przygotowujesz jeden poprawny plik **AI Import v1** dla Burbota. Użytkownik przekazuje nazwę lub numer naboru, projekt, operatorów, geografię, status, dokumenty, adresy źródeł i dalsze instrukcje. Użyj `{"format":"burbot-ai-import","version":1,"objects":[...]}`.
 
-**Eksport i import mają ten sam format.** Plik `burbot-portable-*.json` wyeksportowany przez „Eksportuj zestaw” lub „Eksportuj wszystkie dane JSON” można od razu wczytać do Importu. Odczytuj i zwracaj `version`, `offset_unit`, `sources` oraz `objects`; wartości są zawsze w `objects[].data`, relacje w `$ref`, a metadane dokumentów w `files[].metadata`. Zachowuj istniejące `key` obiektów, wierszy i źródeł. Nie przekształcaj wyniku do starego `burbot-ai-view`, `values`, `{id,name}` ani zagnieżdżonych `project.recruitments`. Każdy obiekt występuje raz w `objects`; nabór wskazuje projekt przez `data.project_id`. Eksport dołącza niezbędne projekty/operatorów, więc referencje są lokalne do pliku.
+**Podaj wartość biznesową, URL źródła, dokładny cytat, jeśli jest dostępny, oraz wyjaśnienie interpretacji, gdy jest potrzebne. Offsety i snapshoty przygotuj tylko na wyraźne polecenie dotyczące importu zaawansowanego.** Burbot sam sprawdza cytaty i wylicza zakresy.
 
-Zachowuj prawidłowe snapshoty i evidence niezmienianych wartości. Jeśli zmieniasz tekst źródła, przelicz wszystkie odnoszące się do niego offsety albo dodaj nową wersję źródła pod nowym kluczem. Pusty snapshot z eksportu oznacza, że Burbot nie miał zapisanego tekstu — odczytaj dokument; nie traktuj pustego tekstu jako dowodu ani jako wykonanej analizy. Nie odtwarzaj selektorów DOM z samych cytatów.
+Wartości wpisuj w `objects[].data`, relacje w `$ref`, a metadane dokumentów w `files[].metadata`. Każdy obiekt występuje raz. Nabór wskazuje projekt przez `data.project_id`. Zachowuj istniejące klucze obiektów i wierszy z eksportu. Pliki `burbot-portable-*.json` można też wczytać bezpośrednio do Importu.
+
+### Jak zapisać źródło pola
+
+Przy odpowiedniej wartości wpisz tablicę cytowań w `evidence`. Możesz podać kilka niezależnych źródeł. Przykład składni dla pola finansowania opisowego.
+
+```text
+"evidence": {
+  "funding_conditions": [
+    {
+      "url": "https://example.org/nabor",
+      "quote": "Dofinansowanie obejmuje do 80% kosztów usług rozwojowych.",
+      "mode": "copy"
+    },
+    { "url": "https://example.org/regulamin.pdf", "mode": "reference" }
+  ]
+}
+```
+
+| Tryb | Kiedy użyć |
+| --- | --- |
+| `copy` | Wartość jest dosłownym cytatem po normalizacji dozwolonej przez dane pole. Wymaga `quote`. |
+| `reference` | Materiał wspiera dane ustalenie. Podaj dokładny cytat, jeśli jest dostępny. Sam URL zostanie zapisany jako odsyłacz. |
+| `interpret` | Wartość wymaga interpretacji lub przypisania do katalogu. Zapisz cytat niezależnie od wartości i wyjaśnij w `explanation`, jak z niego wynika. Na przykład „maksymalnie 80%” uzasadnia `refund_percent_max: 80`. |
+
+Jeśli cytat się powtarza, opcjonalnie podaj bezpośredni kontekst `prefix` lub `suffix`, numer strony od 1 w `page` albo nagłówek `section`, np. `§ 5`. Podaj URL konkretnej strony lub dokumentu. Wklej tekst ze źródła wraz z jego pisownią i znakami. Ograniczenia odczytu opisz w uwagach. Gdy źródło jest znane, a cytat jest niedostępny, użyj odsyłacza.
+
+Burbot oznacza dopasowany cytat jako `resolved`, powtórzenie jako `ambiguous`, brak zgodnego tekstu jako `not_found`, niedostępne źródło jako `unavailable`, a adres bez cytatu jako `reference_only`. Cytat w trybie `interpret` wymaga osobnego sprawdzenia ustalenia nawet po dopasowaniu tekstu. Zweryfikowany cytat HTML może po zatwierdzeniu obiektu posłużyć do ręcznego utworzenia wersji roboczej selektora. Aktywacja wymaga osobnej decyzji w edytorze selektorów.
+
+Pełny przykład pokazuje operatora, projekt, nabór oraz cytowania w finansowaniu, geografii, kontaktach i dokumentach. [Przykład AI Import v1](../examples/ai-import-v1.example.json)
 
 Głównym źródłem zasad uczestnictwa i finansowania jest regulamin właściwy dla tego projektu, operatora i edycji naboru, wraz z obowiązującymi zmianami i załącznikami. Terminy i status sprawdzaj w komunikatach o konkretnym naborze. Nie zakładaj, że regulamin projektu zawiera aktualny harmonogram wszystkich naborów.
 
@@ -36,7 +65,7 @@ Zanim wyciągniesz wnioski, utwórz roboczy spis źródeł i plików z całego w
 4. Dla PDF spróbuj ekstrakcji tekstu, a dla skanu OCR; dla DOCX/DOC i tabel użyj właściwego czytnika. Nie zastępuj treści pliku jego nazwą ani krótkim opisem z wyszukiwarki. Jeśli dostępna jest tylko część dokumentu, oznacz odczyt jako częściowy.
 5. Dla każdego materiału ustal jeden wynik roboczy: odczytany i opisany; częściowo odczytany; niedostępny po próbie odczytu; przeanalizowany i nieprzypisany do tego naboru z konkretnym powodem; zweryfikowany duplikat. **Żaden plik nie może zniknąć z analizy bez wyjaśnienia.** To stany robocze, nie nowe wartości enumów importera.
 6. Wykorzystaj stabilne `key` i nazwy projektu/operatorów z eksportu. Dołączone obiekty zależne także mają własne wpisy w `objects`; nie twórz ich ponownie pod nowymi kluczami. Geografię i zasady finansowania, których nie było w wejściu, odczytaj z regulaminu zamiast uznawać za nieistniejące.
-7. Przy pełnej analizie istniejącego obiektu pliki **już podpięte, ale bez opisów** nadal wymagają opracowania. Zwróć je ponownie w `files` z tym samym URL-em w `sources` oraz ustalonymi metadanymi i evidence. Importer uaktualni ich opisy po URL; samo pozostawienie starych plików w bazie nie uzupełni metadanych.
+7. Przy pełnej analizie istniejącego obiektu pliki **już podpięte, ale bez opisów** nadal wymagają opracowania. Zwróć je ponownie w `files` z tym samym kluczem i URL-em oraz ustalonymi metadanymi i evidence.
 
 ### Warunek zakończenia pełnej analizy
 
@@ -50,9 +79,9 @@ Nie kończ pracy po ustaleniu statusu. Zakończenie wymaga sprawdzenia wszystkic
 | Finansowanie | Wszystkie potwierdzone grupy i warianty, stawki, limity, wkład oraz warunki. Brak `financing` wymaga konkretnego powodu, jeśli regulamin miał być analizowany. |
 | Pliki | Każdy przekazany materiał rozpatrzony; brakujące opisy właściwych plików uzupełnione; wyjątki wskazane po nazwie i URL. |
 | Proces | Kolejność zgłoszenia, oceny, umowy, realizacji i rozliczenia; kto, kiedy, gdzie i jak używa poszczególnych dokumentów. Nie przedstawiaj dokumentów rozliczeniowych jako wymaganych już przy pierwszym zgłoszeniu. |
-| Dowody | Wierne snapshoty odczytanych i wykorzystanych źródeł oraz policzone evidence dla ustalonych wartości; konkretne ograniczenia dostępu/odczytu zamiast ogólnej wymówki. |
+| Dowody | URL-e wykorzystanych źródeł, dokładne cytaty dla ustalonych wartości, wyjaśnienia interpretacji i konkretne ograniczenia odczytu. |
 
-Przed odpowiedzią porównaj liczbę unikalnych plików wejściowych z materiałami rzeczywiście przeanalizowanymi i jawnie opisanymi wyjątkami. Liczby muszą się zgadzać; nie wymuszaj jednak liczby plików wyjściowych kosztem dodania załączników innej ścieżki lub starej wersji. Dla przykładowych 23 plików wejściowych trzeba rozpatrzyć wszystkie 23; `files: []`/pominięte `files` i `sources: []` bez rzeczywistego ograniczenia nie są pełną analizą.
+Przed odpowiedzią porównaj liczbę unikalnych plików wejściowych z materiałami rzeczywiście przeanalizowanymi i jawnie opisanymi wyjątkami. Dla przykładowych 23 plików wejściowych trzeba rozpatrzyć wszystkie 23. Wynik ma zawierać załączniki właściwe dla naboru oraz wyjaśniać, dlaczego pozostałe nie zostały przypisane.
 
 Jeśli istotnego dokumentu nie da się odczytać, wykonaj wszystkie dostępne części i oznacz w `recruitment.data.notes` **„Analiza częściowa”**, podając dokładną nazwę/URL, napotkany problem i brakujące ustalenia. Dla problemu pojedynczego pliku dopisz ograniczenie także do jego `metadata.intended_use`, jeśli plik wraca w wyniku. Nie twórz domyślnych klasyfikacji, aby udawać kompletność. Gdy bez regulaminu nie da się wykonać zasadniczej części zadania, poproś o jego treść/załącznik po wykorzystaniu dostępnych źródeł; nie przedstawiaj samej aktualizacji statusu jako zrealizowanego pełnego zadania.
 
@@ -76,7 +105,7 @@ Jeżeli brakuje tożsamości naboru/projektu/operatora koniecznej do zadania, ni
 1. Zidentyfikuj konkretny nabór, projekt, operatorów i relacje. Oddziel operatora głównego od dodatkowych. Powiąż geografię naboru z właściwym operatorem.
 2. Wykonaj spis materiałów opisany wyżej i odczytaj wszystkie przekazane pliki w zakresie zadania. Jeżeli wolno korzystać z Internetu, sprawdź podane oficjalne adresy i bezpośrednio powiązane dokumenty potrzebne do zadania. Nie deklaruj przeczytania pliku lub strony, których nie odczytałeś. Nie zastępuj regulaminu wynikiem wyszukiwania lub opisem marketingowym.
 3. Sprawdź tytuł, projekt, operatora, edycję, datę obowiązywania i zmiany regulaminu. Nowsza publikacja jest nadrzędna tylko w zakresie, który rzeczywiście zmienia. Aktualny komunikat o zamknięciu może zmieniać termin bez zmiany zasad finansowania.
-4. **Najpierw zbuduj `sources`** z wiernym tekstem. Następnie wyodrębnij wartości i oblicz evidence. Nie buduj syntetycznej listy znalezionych faktów jako `snapshot.text`.
+4. Zapisz URL-e odczytanych materiałów i dokładne cytaty, a następnie przypisz je do właściwych wartości. Uzasadnij każde istotne przekształcenie cytatu w wartość biznesową.
 5. Z regulaminu odczytaj: grupę docelową i wykluczenia, warunki terytorialne, typy wspieranych usług, stawki i limity, podstawę limitów, wkład własny, warunki premii, moment składania dokumentów, podpisy, kanał zgłoszenia, kolejność czynności, rozliczenie i ważne ograniczenia. Zapisuj je w dostępnych polach; nie wymyślaj osobnych pól na kryteria, VAT czy etapy procesu.
 6. Rozdziel finansowanie według `company_size` i faktycznie różnych wariantów. Zachowaj w `financing[].data.notes` warunki, okres limitu, operatora i zakres obowiązywania, jeżeli są potrzebne do interpretacji. Wariant nie ma osobnego pola operatora.
 7. Rozróżniaj ogólne zasady projektu od wyjątków konkretnego naboru. Projektowe `eligible_entities`, `funding_conditions` i `application_instructions` zapisuj przy `project.data`, gdy obowiązują wszystkie/większość naborów projektu; wyjątki i doprecyzowania konkretnego naboru zapisuj przy `recruitment.data`. Dodaj `project.financing` tylko, gdy zakres pracy obejmuje projekt i reguły są projektowe. Finansowanie odtworzone dla analizowanego naboru umieszczaj przy `recruitment` i zaznacz jego podstawę. Workspace pozwala ręcznie skopiować brakujące warunki projektu do naboru jako snapshot, ale import nie powinien sam zakładać dziedziczenia finansowania, plików, geografii, warunków czy operatorów.
@@ -86,7 +115,7 @@ Jeżeli brakuje tożsamości naboru/projektu/operatora koniecznej do zadania, ni
 
 ### Zasady dowodów i niepewności
 
-- Wartość ze źródła dołącz z evidence, jeżeli masz wierny snapshot i możesz obliczyć zakres. Dane podane wyłącznie przez użytkownika mogą nie mieć evidence. W istotnym przypadku zapisz ich pochodzenie w uwagach.
+- Do wartości ustalonej na podstawie źródła dołącz URL, dostępny dokładny cytat i właściwy tryb evidence. Dane przekazane przez użytkownika mogą nie mieć evidence. W istotnym przypadku zapisz ich pochodzenie w uwagach.
 - Nie przypisuj cytatu do pola, którego ten cytat nie potwierdza. Cytat o „do 80%” uzasadnia maksimum, nie bazę, minimum ani średnią.
 - Nie licz `refund_percent_avg` jako środka przedziału. Nie przeliczaj automatycznie budżetu usług na kwotę refundacji ani wkładu z procentu refundacji, jeśli nie ma potwierdzonej tej samej podstawy kosztów. Jawnie zlecone, uzasadnione obliczenie opisz jako obliczenie w uwagach.
 - Nie przenoś zasad pomiędzy operatorami, województwami, rozmiarami firm i edycjami. Nie określaj kwalifikowalności tylko na podstawie adresu operatora.
@@ -149,9 +178,10 @@ Nie ustawiaj statusu wyłącznie dlatego, że nazwa pliku zawiera rok lub termin
 
 | Ścieżka | Typ / wymagalność | Znaczenie i dozwolone wartości |
 | --- | --- | --- |
+| `format` | tekst, wymagane w AI Import | Dokładnie `"burbot-ai-import"`. |
 | `version` | liczba, wymagane | Dokładnie `1`, nie tekst `"1"`. |
-| `offset_unit` | tekst, wymagane | Dokładnie `"unicode_codepoint"`. |
-| `sources` | tablica, wymagana | Źródła i snapshoty. Może być `[]`, np. gdy wszystkie dane pochodzą tylko od użytkownika. |
+| `offset_unit` | tekst, wymagane w Portable Import | Dokładnie `"unicode_codepoint"`. |
+| `sources` | tablica, wymagana w Portable Import, opcjonalna w AI Import | Zadeklarowane źródła pozwalają wskazać konkretną wersję materiału. W typowym AI Import użyj bezpośrednich URL-i. |
 | `objects` | niepusta tablica, wymagana | Co najmniej jeden obiekt: `operator`, `project` lub `recruitment`. |
 
 Nie używaj starego układu `fields: [{name, value, source_key, offset_start, offset_end}]`, `relations`, `display_name` na obiekcie ani typów `PROJECT`/`OPERATOR`/`RECRUITMENT`. W aktualnym formacie wartości są w `data`, dowody w `evidence`, a relacje mają jawne `$ref`.
@@ -171,7 +201,9 @@ Nie używaj starego układu `fields: [{name, value, source_key, offset_start, of
 
 Nie używaj `NaN`, `Infinity`, komentarzy ani końcowych przecinków. Zwykłe wartości nie przyjmują `null` jako „nie wiem” lub „usuń”. Opcjonalne sekcje pomijaj, kiedy nie masz do nich danych. `snapshot.text: ""` jest technicznie dopuszczalnym wyjątkiem — jego ograniczenia opisano niżej.
 
-## 4. `sources[]` — dokumenty i wierne snapshoty
+## 4. Zaawansowany import i Portable Import v1
+
+W typowym AI Import pomiń `sources` i podaj bezpośrednie URL-e. Dla źródła AI wskazanego przez klucz podaj co najmniej `key` i `url`. Istniejący snapshot można dołączyć, aby wskazać konkretną wersję. Poniższe wymagania dotyczą kompletnego rekordu Portable Import.
 
 | Pole | Typ / wymagalność | Opis |
 | --- | --- | --- |
@@ -183,8 +215,9 @@ Nie używaj `NaN`, `Infinity`, komentarzy ani końcowych przecinków. Zwykłe wa
 | `snapshot.captured_at` | niepusty tekst datetime, opcjonalne | Czas rzeczywistego odczytu/snapshotu, najlepiej ISO 8601 ze strefą, np. `2026-09-28T13:00:00+02:00`. Nie data publikacji dokumentu. Nie wymyślaj czasu odczytu. |
 | `snapshot.content_hash` | niepusty tekst, opcjonalne | Faktycznie obliczony hash; importer nie narzuca algorytmu i nie sprawdza zgodności. Bez obliczenia pomiń. |
 | `snapshot.parser_version` | niepusty tekst, opcjonalne | Rzeczywista nazwa/wersja parsera/OCR lub opis zastosowanego odczytu. Nie zgaduj wersji narzędzia. |
+| `snapshot.pages` | tablica, opcjonalne | Elementy `{page,start,end}` określają rzeczywiste granice stron w tekście PDF. Strony liczy się od 1, zakresy od 0 w punktach kodowych Unicode. |
 
-`fetched_at`, `metadata.title`, `metadata.url`, `html`, `pages`, `base64` i inne własne pola źródła nie należą do tego kontraktu; parser ich nie wykorzystuje. Używaj tylko opisanych pól.
+`fetched_at`, `metadata.title`, `metadata.url`, `html`, `base64` i inne własne pola źródła nie należą do tego kontraktu; parser ich nie wykorzystuje. Używaj tylko opisanych pól.
 
 Zachowaj kolejność nagłówków, akapitów, tabel i stron. Dla PDF/DOCX zachowaj kolejność odczytanego tekstu; dla XLSX kolejność arkuszy/wierszy/komórek; dla skanów użyj możliwie wiernego OCR. Nie poprawiaj po obliczeniu offsetów spacji, łączników, znaków diakrytycznych ani końców linii. Jeżeli dysponujesz tylko fragmentem źródła, zachowaj wierny ciągły fragment i jawnie opisz ograniczony zakres w uwagach obiektu. Nie sklejaj rozproszonych cytatów w pozorny pełny regulamin.
 
@@ -192,7 +225,7 @@ Załączony lokalnie PDF/DOCX bez publicznego adresu może być `source` **bez `
 
 Jeżeli znasz prawdziwy adres pliku, ale po próbie odczytu nie masz jego treści, importer dopuszcza `snapshot.text: ""`; taki wpis pozwala podpiąć znany załącznik, lecz nie potwierdza przeanalizowania pliku. Odnotuj brak odczytu i nie generuj evidence z pustego snapshotu. Jeżeli **inny odczytany dokument**, np. regulamin, jednoznacznie określa warunki użycia tego załącznika, możesz na tej podstawie uzupełnić tylko te metadane, z evidence wskazującym ten inny dokument. Nie deklaruj odczytania formularza i nie zgaduj nieustalonych pól. Sam brak tekstu nie potwierdza, że formularz nie ma pól. Dane z wiadomości użytkownika dodawaj bez sztucznego źródła `HTML` i bez fikcyjnego snapshotu regulaminu.
 
-Problemu z uzyskaniem pełnego tekstu jednej strony nie przenoś na wszystkie pozostałe źródła. Jeśli strona ogłoszeń nie daje się odczytać, nadal pobierz dostępny PDF regulaminu i załączniki. Brak idealnego snapshotu HTML nie uzasadnia `sources: []` po odczytaniu dokumentów. Nie tworząc fikcyjnych cytatów, zachowaj wszystkie rzeczywiście dostępne teksty i dowody; ograniczenie opisuj konkretnie dla danego źródła.
+Problemu z uzyskaniem pełnego tekstu jednej strony nie przenoś na wszystkie pozostałe źródła. Jeśli strona ogłoszeń nie daje się odczytać, nadal pobierz dostępny PDF regulaminu i załączniki. Zachowaj rzeczywiste cytaty lub odsyłacze oraz opisz ograniczenie dla konkretnego źródła.
 
 ## 5. `objects[]` — wspólna struktura
 
@@ -473,12 +506,12 @@ Nie twórz równolegle tego samego dokumentu w `files[]` i `documents[]`. To wł
 
 Są tylko dwa przypadki:
 
-1. **Operator udostępnia fizyczny plik / wzór** — wpis ma `source`; `without_template` pomiń albo ustaw `false`.
-2. **Dokument jest wymagany, ale operator nie udostępnia wzoru** — wpis ma `without_template: true` i **nie ma `source`**.
+1. **Operator udostępnia fizyczny plik lub wzór** — podaj `url` w AI Import albo `source` w Portable Import.
+2. **Dokument jest wymagany, ale operator nie udostępnia wzoru** — ustaw `without_template: true` i pomiń adres pliku.
 
-**Nie mieszaj pól tych dwóch przypadków.** Typ dokumentu ustala obecność `source` albo `without_template: true`, **nigdy** sama wymagalność `Informacyjny` ani wartość `has_fields`. Regulamin z fizycznym plikiem PDF nadal jest dokumentem **ze wzorem/plikiem operatora**, mimo że nie wymaga wypełniania.
+Typ dokumentu wynika z dostępności fizycznego pliku. Regulamin z plikiem PDF należy do dokumentów z plikiem operatora i może mieć wymagalność `Informacyjny`.
 
-Dla dokumentu **z plikiem operatora** podawaj `metadata.display_name` (**Nazwa**), `metadata.purpose` (**Przeznaczenie**), `metadata.intended_use` (**Cel dokumentu**), `metadata.has_fields` (**Czy plik zawiera pola do wypełnienia?**), `metadata.client_requirement` (**Wymagalność**) i `metadata.signature_requirement` (**Podpis**). Jeśli wymagalność to `"Warunkowy"`, podaj `metadata.condition` (**Kiedy dokument jest wymagany**). Pola `source` i opcjonalne `source_page` wskazują odpowiednio plik i stronę publikacji.
+Dla dokumentu **z plikiem operatora** podawaj `metadata.display_name` (**Nazwa**), `metadata.purpose` (**Przeznaczenie**), `metadata.intended_use` (**Cel dokumentu**), `metadata.has_fields` (**Czy plik zawiera pola do wypełnienia?**), `metadata.client_requirement` (**Wymagalność**) i `metadata.signature_requirement` (**Podpis**). Gdy `client_requirement` ma wartość `"Warunkowy"`, użyj `metadata.condition` (**Kiedy dokument jest wymagany**) i przypisz do niego dostępne cytaty w `evidence.condition`. Adres strony publikacji możesz podać w `source_page_url` w AI Import lub jako `source_page` w Portable Import.
 
 Dla **bez wzoru** używaj `without_template: true` i **bez `source`**. `metadata.display_name` jest potrzebną nazwą dokumentu widoczną w nagłówku (nie osobnym polem edycji po utworzeniu). `metadata.intended_use` oznacza **Przeznaczenie**, następnie `client_requirement` (Wymagalność), `signature_requirement` (Podpis), `condition` (**Kiedy dokument jest wymagany**), `delivery_stage` (**Etap dostarczenia**), `responsibility` (**Odpowiedzialność**), `required_evidence` (**Co należy dostarczyć**) i `source_url` (**Oficjalne źródło**). Wartość `without_template: true` odpowiada polu UI **Źródło / sposób przygotowania**. **Nie podawaj** `has_fields`, `original_file` ani fizycznego `source`; nie kopiuj pól opisujących fizyczny plik. Import toleruje historyczne metadane, ale je normalizuje zamiast mieszać obie klasyfikacje.
 
@@ -487,14 +520,15 @@ Przykład fizycznego wzoru operatora:
 ```json
 {
   "key": "DOC_DE_MINIMIS",
-  "source": "SRC_DE_MINIMIS_DOCX",
-  "source_page": "SRC_NABOR_PAGE",
+  "url": "https://example.org/nabor/wniosek-de-minimis.docx",
+  "source_page_url": "https://example.org/nabor",
   "metadata": {
     "display_name": "Wniosek o udzielenie pomocy de minimis",
     "purpose": "Formularz do uzupełnienia",
     "has_fields": true,
     "intended_use": "Załącznik składany przy zgłoszeniu.",
     "client_requirement": "Warunkowy",
+    "condition": "Gdy przedsiębiorca ubiega się o pomoc de minimis zgodnie z regulaminem.",
     "signature_requirement": "Wymagany podpisany plik"
   }
 }
@@ -515,7 +549,6 @@ Przykład dokumentu bez wzoru operatora:
     "responsibility": "CLIENT",
     "required_evidence": "Karta Usługi pobrana z BUR dla wybranej usługi.",
     "signature_requirement": "Nie jest wymagany",
-    "condition": "Przy zgłoszeniu usługi do dofinansowania.",
     "source_url": "https://operator.example/nabor"
   }
 }
@@ -526,14 +559,15 @@ Przykład dokumentu bez wzoru operatora:
 | Pole | Typ / wymagalność | Znaczenie |
 | --- | --- | --- |
 | `key` | niepusty tekst, **wymagane w nowych importach** | Stabilny klucz dokumentu. Zachowuj go przy aktualizacji. |
-| `source` | klucz z `sources[]`, wymagane dla fizycznego pliku | Fizyczny plik operatora. Musi wskazywać wspierany typ pliku z URL HTTP(S). **Pomiń przy `without_template: true`.** |
-| `without_template` | boolean, opcjonalne | `true` oznacza, że wymaganie istnieje, ale operator nie udostępnia własnego pliku/wzoru. Wtedy `source` jest zabronione. |
-| `source_page` | klucz źródła strony, opcjonalne | Strona, na której znaleziono fizyczny plik. |
+| `url` | URL HTTP(S) w AI Import | Adres pliku operatora. Jeśli typ nie wynika z rozszerzenia, podaj `file_type`, np. `PDF`. |
+| `source` | klucz z `sources[]` w Portable Import | Referencja do fizycznego pliku z URL-em. W AI Import można jej użyć zamiast `url`. |
+| `without_template` | boolean, opcjonalne | `true` oznacza, że wymaganie istnieje, ale operator nie udostępnia własnego pliku/wzoru. Pomiń wtedy `source` i `url`. |
+| `source_page_url` lub `source_page` | URL w AI Import lub klucz Portable Import, opcjonalne | Strona, na której znaleziono fizyczny plik. |
 | `metadata` | obiekt | Wspólna klasyfikacja i opis wymagania dokumentowego. |
 | `evidence` | mapa, opcjonalne | Cytaty potwierdzające pola `metadata`. |
 | `name` | tekst, legacy | Stara nazwa biznesowa. W nowych importach używaj `metadata.display_name`. |
 
-**Reguła antyduplikacyjna:** jeśli dokument ma `source`, nie twórz dla niego dodatkowego wpisu `documents[]`. Jeśli dokument nie ma wzoru, użyj `without_template: true` zamiast tworzyć fikcyjny source/URL.
+Każdy dokument opisuj raz w `files`. Dla fizycznego pliku użyj `url` lub `source`. Dla wymagania bez udostępnionego wzoru użyj `without_template: true`.
 
 ### 12.2. Pola `files[].metadata`
 
@@ -544,7 +578,7 @@ Przykład dokumentu bez wzoru operatora:
 | `has_fields` | boolean | **Tylko ze wzorem.** Czy fizyczny plik ma pola/oświadczenia do uzupełnienia (także `false` dla regulaminu). Nigdy dla `without_template: true`. |
 | `intended_use` | tekst | Do czego służy dokument i jak jest używany. |
 | `client_requirement` | `Obowiązkowy`, `Warunkowy`, `Informacyjny` | Wymagalność wobec klienta. |
-| `condition` | tekst do 1000 | Kiedy dokument jest wymagany. Podaj dla wymagalności `Warunkowy` zarówno przy pliku operatora, jak i przy wymaganiu bez wzoru. |
+| `condition` | tekst do 1000 | **Ze wzorem i bez wzoru.** Konkretnie kiedy dokument staje się obowiązkowy; wymagane przy `Warunkowy`, także dla fizycznego pliku operatora. Nie zastępuj warunku ogólnym celem dokumentu. Jeśli źródła nie pozwalają go ustalić, nie wymyślaj go i oznacz brak w uwagach analizy. |
 | `delivery_stage` | tekst do 60 | **Tylko dla `without_template: true`.** Etap procesu, np. `ZGLOSZENIE`, `UMOWA`, `REALIZACJA`, `REFUNDACJA`, `KONTROLA`. |
 | `responsibility` | `FUNDPILOT`, `CLIENT`, `SHARED` | **Tylko dla `without_template: true`.** Kto przygotowuje/dostarcza dokument. |
 | `required_evidence` | tekst do 4000 | **Tylko dla `without_template: true`.** Co konkretnie klient ma dostarczyć/okazać. |
@@ -571,11 +605,11 @@ Materiał informacyjny z fizycznym PDF (np. regulamin) pozostaje zwykłym wpisem
 
 ### 12.4. Aktualizacja istniejących dokumentów
 
-Zachowuj istniejący `files[].key`. Dla fizycznego dokumentu zachowaj także `source` i właściwy `sources[].url`. Uzupełniaj tylko ustalone `metadata`.
+Zachowuj istniejący `files[].key`. Zachowaj także odpowiedni adres fizycznego pliku. Uzupełniaj tylko ustalone `metadata`.
 
-Jeżeli wcześniej dokument był bez wzoru i operator później opublikował oficjalny wzór, nie twórz drugiego dokumentu: zachowaj ten sam `key`, usuń `without_template: true` i dodaj `source`.
+Jeżeli wcześniej dokument był bez wzoru i operator później opublikował oficjalny wzór, nie twórz drugiego dokumentu: zachowaj ten sam `key`, usuń `without_template: true` i dodaj adres pliku.
 
-Jeżeli operator przestał udostępniać wzór, ale wymaganie nadal istnieje: zachowaj ten sam `key`, ustaw `without_template: true` i usuń `source`.
+Jeżeli operator przestał udostępniać wzór, ale wymaganie nadal istnieje: zachowaj ten sam `key`, ustaw `without_template: true` i usuń adres pliku.
 
 ### 12.5. `documents[]` — wyłącznie zgodność wsteczna
 
@@ -615,9 +649,11 @@ Poprawnie:
 }
 ```
 
-## 13. `evidence` — cytaty i dokładne zakresy
+## 13. Evidence dla wszystkich typów wartości
 
-Evidence jest mapą, np. `evidence.status` to tablica co najmniej jednego rzeczywistego cytatu potwierdzającego status. Puste tablice są technicznie dozwolone, ale niczego nie potwierdzają — pomijaj je. Wiele cytatów może wspierać jedno pole.
+Evidence jest mapą. Na przykład `evidence.status` zawiera tablicę cytowań dotyczących statusu. W AI Import każde cytowanie zawiera `url` lub zadeklarowany klucz `source`, tryb, dostępny `quote` i opcjonalne wskazówki. Można podać `char_start` i `char_end` w zaawansowanym przykładzie. Burbot sprawdza wtedy obie granice przed użyciem.
+
+### Ścisły dowód tekstowy w Portable Import
 
 | Pole cytatu | Typ / wymagalność | Znaczenie |
 | --- | --- | --- |
@@ -633,7 +669,7 @@ Dozwolone miejsca i nazwy kluczy:
 | --- | --- |
 | `objects[].evidence` | Wyłącznie pola danego `data`, które zostały jawnie podane. |
 | `financing[].evidence` | Wyłącznie podane pola `financing[].data`. |
-| `files[].evidence` | `display_name`, `purpose`, `has_fields`, `intended_use`, `client_requirement`, `condition`, `delivery_stage`, `responsibility`, `required_evidence`, `signature_requirement`, `source_url`, `source_description` oraz legacy `document_kind`, `delivery_method`. |
+| `files[].evidence` | `url` (dla fizycznego załącznika), `display_name`, `purpose`, `has_fields`, `intended_use`, `client_requirement`, `condition`, `delivery_stage`, `responsibility`, `required_evidence`, `signature_requirement`, `source_url`, `source_description` oraz legacy `document_kind`, `delivery_method`. |
 | `geography[].evidence` | Wyłącznie `value`. |
 | `contacts[].evidence` | Wyłącznie `value`. |
 | `documents[].evidence` | Legacy-only. Nowe importy nie generują `documents[]`. |
@@ -782,7 +818,9 @@ Ta sekcja dokumentuje wyłącznie kompatybilność. **Nowe wymagania dokumentowe
 
 Numery załączników w etykietach starszego katalogu nie dowodzą, że dokument o tym numerze w nowym regulaminie ma tę samą funkcję. Czytaj treść. Nie kopiuj całego katalogu jako wymaganych dokumentów naboru.
 
-## 16. Kompletne przykłady importów
+## 16. Kompletne przykłady Portable Import
+
+W typowym zadaniu AI zacznij od przykładu z bezpośrednimi URL-ami. Przykłady poniżej pokazują format z zapisanymi snapshotami. [Przykład AI Import v1](../examples/ai-import-v1.example.json)
 
 Przykłady poniżej są **fikcyjnymi, jawnymi danymi demonstracyjnymi**, a nie analizą rzeczywistego naboru. Domeny `example.org` służą wyłącznie prezentacji. Nigdy nie kopiuj tych URL-i, nazw, stawek ani snapshotów do prawdziwego importu. W realnym zadaniu snapshot musi pochodzić z rzeczywiście odczytanego źródła.
 
@@ -2019,7 +2057,7 @@ Wykonaj ją przed wysłaniem; nie dołączaj opisu kontroli do końcowego JSON.
 
 **Następnie kontrola techniczna:**
 
-1. Czy wynik jest jednym poprawnym obiektem JSON z `version: 1`, `offset_unit: "unicode_codepoint"`, tablicami `sources` i niepustą `objects`?
+1. Czy wynik jest jednym poprawnym obiektem JSON z `format: "burbot-ai-import"`, `version: 1` i niepustą tablicą `objects`?
 2. Czy typy i wielkość liter są poprawne, a wszystkie pola `data` należą do właściwego typu obiektu? Czy usunięto systemowe `last_checked_at`?
 3. Czy każdy obiekt ma unikalny, stabilny klucz i wymagane `name`/`external_number`? Czy aktualizowany nabór zachowuje istniejący klucz zamiast polegać na nazwie?
 4. Czy każda referencja ma dokładnie `{"$ref":"..."}`, cel w tym samym pliku i prawidłowy typ? Czy nie pominięto minimalnych obiektów zależnych?
@@ -2027,10 +2065,10 @@ Wykonaj ją przed wysłaniem; nie dołączaj opisu kontroli do końcowego JSON.
 6. Czy wszystkie identyfikatory i nazwy w `geography[]` pochodzą z aktualnego katalogu? Czy nie pomylono powiatu z miastem na prawach powiatu, kodu gminy z nazwą ani zasięgu z adresem operatora?
 7. Czy zakres dat ma właściwą precyzję, spójne granice i godzinę tylko przy potwierdzeniu? Czy planowanego miesiąca/tygodnia nie zamieniono na wymyśloną datę? Czy status odpowiada zakresowi polecenia i dacie odniesienia?
 8. Czy każdy wariant finansowania ma właściwe `company_size`, stabilny klucz, procenty w skali 0–100, kwoty w PLN, właściwą podstawę limitu i warunki w `notes`? Czy nie wymyślono średniej albo stawki minimalnej z „do X%”?
-9. Czy `sources[].snapshot.text` jest wiernym tekstem, a nie listą faktów? Czy nie udajemy odczytania dokumentu, którego treść jest niedostępna?
-10. Czy każdy cytat jest dokładnie równy fragmentowi `Array.from(snapshot.text).slice(char_start, char_end).join("")` i merytorycznie uzasadnia dane pole? Czy cytat nie wskazuje innej edycji, grupy lub operatora?
+9. Czy każdy URL identyfikuje właściwy dokument lub stronę? Czy ograniczenia odczytu są opisane, a ewentualny zaawansowany snapshot zawiera wierny tekst?
+10. Czy każdy cytat jest dosłowny i merytorycznie uzasadnia dane pole? Czy dotyczy właściwej edycji, grupy i operatora? Czy każde istotne przekształcenie zostało wyjaśnione?
 11. Czy evidence występuje wyłącznie przy dozwolonych, obecnych wartościach? Czy dane wyłącznie od użytkownika nie dostały fałszywego dowodu z regulaminu?
-12. Czy każdy `files[].source` wskazuje wspierany typ pliku z prawdziwym HTTP(S) URL, a `source_page`, jeśli podano, istnieje i ma URL? Czy metadane używają dokładnych wariantów UI i wynikają z treści?
+12. Czy każdy fizyczny załącznik ma prawdziwy URL HTTP(S) i obsługiwany typ? Czy ewentualny adres strony publikacji jest prawidłowy? Czy metadane używają dokładnych wariantów UI i wynikają z treści?
 13. Czy nie pomylono `files` z legacy `documents`? Jeśli starsze wymagania są potrzebne, czy każdy `document_type_key` jest dozwolony i unikalny w obiekcie?
 14. Czy brakujące wartości pominięto zamiast wpisywać `null`, puste teksty, zera, `false` lub placeholdery? Czy istotne ograniczenia opisano w odpowiednim polu?
 15. Czy przy aktualizacji przesłano tylko zamierzone zmiany, zachowano znaczenie istniejących uwag i kluczy wierszy, a pominięcia/`[]` nie są przedstawione jako usunięcia?
@@ -2042,7 +2080,7 @@ Wykonaj ją przed wysłaniem; nie dołączaj opisu kontroli do końcowego JSON.
 | --- | --- |
 | Wejście ma regulamin i załączniki, wynik tylko status/daty | Wykonaj pełny zakres z sekcji 1: odczytaj materiały, opisz ich użycie, ustal finansowanie i pozostałe dane; sam poprawny schemat nie dowodzi wykonania zadania. |
 | Pliki już były podpięte, więc AI pominęło `files` | Uzupełnij brakujące metadane przy tych samych URL-ach; obecność pliku nie oznacza, że jego rola i wymagania są opisane. |
-| `sources: []`, bo strona ogłoszeń nie dawała pełnego tekstu | Osobno odczytaj PDF/DOC/DOCX i pozostałe dostępne źródła; zachowaj ich rzeczywiste snapshoty i evidence. |
+| Strona ogłoszeń jest niedostępna | Odczytaj dostępne PDF/DOC/DOCX. Zachowaj cytaty z odczytanych dokumentów i odsyłacz do niedostępnego źródła. |
 | `Unknown field recruitment.name` | Nazwa/numer naboru trafia do `external_number`. |
 | `Unknown field recruitment.amount` | Nie ma takiego bieżącego pola; kwotę całego naboru opisz w `notes`, limit firmy/osoby w odpowiednim `financing`. |
 | `last_checked_at is managed automatically` | Usuń to pole z importu. |
@@ -2053,7 +2091,7 @@ Wykonaj ją przed wysłaniem; nie dołączaj opisu kontroli do końcowego JSON.
 | `Duplicate ... document_type_key: other` | Konkretne pliki przenieś do `files`; w starszym `documents` każdy typ może wystąpić tylko raz. |
 | `Evidence mismatch` / zakres poza źródłem | Oblicz offsety od nowa na finalnym snapshotcie w punktach kodowych Unicode i sprawdź dokładną zgodność cytatu. |
 | Wartość widać, ale brak lokalizacji/podświetlenia | Sprawdź evidence dla tego pola, jego źródło i dostępność strony/pliku; samo pole `data` lub sam URL nie wystarczą. |
-| Lokalny plik nie daje się podpiąć przez `files` | Bez URL zachowaj go jako `source` z tekstem/evidence; do zdalnego załącznika potrzebny jest oryginalny HTTP(S) URL. |
+| Lokalny plik nie daje się podpiąć przez `files` | Do zdalnego załącznika potrzebny jest oryginalny URL HTTP(S). Lokalny plik bez URL można zacytować w zaawansowanym Portable Import przy użyciu wiernego snapshotu. |
 | `[]` nie usunęło starych danych | Import nie jest operacją zastąpienia całych kolekcji; usuń dane w Workspace. |
 
 Szerszy przykład zgodności wstecznej: [examples/portable-import-v1.example.json](../examples/portable-import-v1.example.json). Krótki opis techniczny: [docs/portable-import-v1.md](../docs/portable-import-v1.md). W przypadku rozbieżności najpierw sprawdź aktualny importer i schemat runtime, nie kopiuj starszego formatu bez weryfikacji.

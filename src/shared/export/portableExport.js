@@ -1,3 +1,4 @@
+import { finishPortableEvidence, portableProof, portableSnapshot } from "../import/provenance.js";
 import { geographyEvidenceField, geographyFields } from "../domain/geography.js";
 const FILE_METADATA_FIELDS = [
   "display_name",
@@ -262,6 +263,7 @@ export function createPortableExport({
       source.snapshot.capturedAt,
       source.snapshot.contentHash,
       source.snapshot.parserVersion,
+      source.snapshot.pages,
     ]);
     if (!canonicalSources.has(signature))
       canonicalSources.set(signature, source);
@@ -286,14 +288,7 @@ export function createPortableExport({
         key,
         type: source.type,
         url: source.url,
-        snapshot: {
-          text: source.snapshot.text,
-          ...compact({
-            captured_at: source.snapshot.capturedAt,
-            content_hash: source.snapshot.contentHash,
-            parser_version: source.snapshot.parserVersion,
-          }),
-        },
+        snapshot: portableSnapshot(source.snapshot),
       }),
     );
     return key;
@@ -321,15 +316,7 @@ export function createPortableExport({
     const evidence = {};
     for (const [field, proofs] of Object.entries(entries ?? {})) {
       if (!Object.hasOwn(values, field) || !proofs.length) continue;
-      evidence[field] = proofs.map((proof) => ({
-        source: useSource(proof.sourceId),
-        char_start: proof.charStart,
-        char_end: proof.charEnd,
-        raw_value: proof.rawValue,
-        ...(Object.hasOwn(proof, "normalizedValue")
-          ? { normalized_value: proof.normalizedValue }
-          : {}),
-      }));
+      evidence[field] = proofs.map((proof) => portableProof(proof, useSource));
     }
     return Object.keys(evidence).length ? { evidence } : {};
   };
@@ -540,7 +527,7 @@ export function createPortableExport({
         object,
         "file_source",
         file.id,
-        physicalMetadata,
+        { ...physicalMetadata, url: file.url },
       );
       const documentEvidence = linkedDocument
         ? documentEvidenceForUnifiedFile(object, linkedDocument)
@@ -667,12 +654,12 @@ export function createPortableExport({
 
     return result;
   });
-  return {
+  return finishPortableEvidence({
     version: 1,
     offset_unit: "unicode_codepoint",
     sources: [...sources.values()],
     objects,
-  };
+  });
 }
 
 export function portableExportFilename(exportedAt = new Date().toISOString()) {

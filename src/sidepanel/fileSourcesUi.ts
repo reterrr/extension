@@ -63,6 +63,7 @@ const CURRENT_FILE_METADATA_FIELDS = [
   "intended_use",
   "client_requirement",
   "signature_requirement",
+  "condition",
 ] as const;
 
 function $<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -642,6 +643,7 @@ function metadataProgress(source: LegacyStoredFileSource): {
 } {
   const filled = CURRENT_FILE_METADATA_FIELDS.filter((field) => {
     if (field === "has_fields") return typeof source.has_fields === "boolean";
+    if (field === "condition") return source.client_requirement !== "Warunkowy" || Boolean(source.condition?.trim());
     if (field === "display_name") {
       return Boolean(source.display_name?.trim() || source.name?.trim());
     }
@@ -838,6 +840,20 @@ function renderSource(source: LegacyStoredFileSource): HTMLElement {
   requirementLabel.append(requirementCaption, clientRequirement);
   classification.append(requirementLabel);
 
+  const conditionLabel = document.createElement("label");
+  conditionLabel.className = "file-source-field";
+  const conditionCaption = document.createElement("span");
+  conditionCaption.textContent = "Kiedy dokument jest wymagany";
+  const condition = document.createElement("textarea");
+  condition.value = typeof source.condition === "string" ? source.condition : "";
+  condition.maxLength = 1000;
+  conditionLabel.append(conditionCaption, condition);
+  conditionLabel.hidden = clientRequirement.value !== "Warunkowy";
+  clientRequirement.addEventListener("change", () => {
+    conditionLabel.hidden = clientRequirement.value !== "Warunkowy";
+  });
+  classification.append(conditionLabel);
+
   const signatureLabel = document.createElement("label");
   signatureLabel.className = "file-source-field";
   const signatureCaption = document.createElement("span");
@@ -865,12 +881,18 @@ function renderSource(source: LegacyStoredFileSource): HTMLElement {
       return;
     }
 
+    if (clientRequirement.value === "Warunkowy" && !condition.value.trim()) {
+      notice("Dla dokumentu warunkowego opisz, kiedy dokument jest wymagany.", true);
+      condition.focus();
+      return;
+    }
     expandedFileSources.add(source.id);
     const metadata: Record<string, unknown> = {
       display_name: displayName.value,
       intended_use: intendedUse.value,
       purpose: purpose.value || undefined,
       client_requirement: clientRequirement.value || undefined,
+      condition: clientRequirement.value === "Warunkowy" ? condition.value.trim() : undefined,
       signature_requirement: signatureRequirement.value || undefined,
       has_fields:
         hasFields.value === ""

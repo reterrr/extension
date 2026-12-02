@@ -164,7 +164,6 @@ function renderRequirement(
     missingFields.push("Podpis");
   }
   if (
-    !hasOperatorTemplate &&
     normalized.requirement === "CONDITIONAL" &&
     !normalized.condition?.trim()
   ) {
@@ -426,13 +425,14 @@ function renderRequirement(
     modeRow.hidden = withTemplate && Boolean(originalFile.value);
     fulfillmentLabelNode.hidden = withTemplate;
     originalFileLabel.hidden = !withTemplate;
-    conditionLabelNode.hidden = withTemplate;
+    conditionLabelNode.hidden = requirement.value !== "CONDITIONAL";
     workflowRow.hidden = withTemplate;
     requiredEvidenceLabel.hidden = withTemplate;
     sourceUrlLabel.hidden = withTemplate;
     if (linkedPhysicalNode) linkedPhysicalNode.hidden = !withTemplate;
   };
   fulfillment.onchange = refreshMode;
+  requirement.onchange = refreshMode;
   originalFile.onchange = () => {
     if (!originalFile.value && fulfillment.value === "OPERATOR_TEMPLATE") {
       fulfillment.value = "WITHOUT_OPERATOR_TEMPLATE";
@@ -463,7 +463,7 @@ function renderRequirement(
       fulfillment_mode: withTemplate
         ? "OPERATOR_TEMPLATE"
         : "WITHOUT_OPERATOR_TEMPLATE",
-      condition: withTemplate ? undefined : conditionInput.value,
+      condition: requirement.value === "CONDITIONAL" ? conditionInput.value.trim() : undefined,
       delivery_stage: withTemplate ? undefined : deliveryStage.value,
       responsibility: withTemplate ? undefined : responsibility.value || undefined,
       required_evidence: withTemplate ? undefined : requiredEvidence.value,
@@ -489,6 +489,8 @@ function renderRequirement(
               fileIntendedUse: templateIntendedUse.value,
               fileHasFields:
                 hasFields.value === "" ? undefined : hasFields.value === "true",
+              fileCondition:
+                requirement.value === "CONDITIONAL" ? conditionInput.value.trim() : undefined,
             }
           : {}),
       })

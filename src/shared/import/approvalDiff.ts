@@ -145,15 +145,22 @@ function definitionFor(
   return undefined;
 }
 
-function proofs(snapshot: RecordValues | null, sources: ImportSourcePool) {
+function proofs(
+  snapshot: RecordValues | null,
+  sources: ImportSourcePool,
+  manualOnly = false,
+) {
   const evidence = new Map<string, string>();
   if (!snapshot) return evidence;
   const attachments = snapshot.attachments as
-    Record<string, RecordValues[]> | undefined;
-  const entries = [
-    ...((snapshot.evidence ?? []) as RecordValues[]),
-    ...Object.values(attachments ?? {}).flat(),
-  ];
+    | Record<string, RecordValues[]>
+    | undefined;
+  const entries = manualOnly
+    ? [...(attachments?.rules ?? []), ...(attachments?.fieldEvidence ?? [])]
+    : [
+        ...((snapshot.evidence ?? []) as RecordValues[]),
+        ...Object.values(attachments ?? {}).flat(),
+      ];
   for (const entry of entries) {
     const key = stable([
       entry.field,
@@ -172,6 +179,7 @@ function proofs(snapshot: RecordValues | null, sources: ImportSourcePool) {
       String(provenance?.url ?? address ?? entry.pageUrl ?? "Zapisany dowód"),
     );
   }
+  if (manualOnly) return evidence;
   const row = snapshot.row as RecordValues | undefined;
   for (const key of ["sourceImportKey", "sourcePageImportKey"]) {
     if (row?.[key]) {
@@ -216,9 +224,11 @@ export function compareImportObject(
     const base = sqlite ? values(sqlite, "before") : {};
     const previousProofs = proofs(change.before, sources);
     const nextProofs = proofs(change.after, sources);
-    const baseProofs = proofs(sqlite?.before ?? null, sources);
-    const removesLocalProof = Array.from(previousProofs.keys()).some(
-      (key) => !nextProofs.has(key) && !baseProofs.has(key),
+    const previousManual = proofs(change.before, sources, true);
+    const nextManual = proofs(change.after, sources, true);
+    const baseManual = proofs(sqlite?.before ?? null, sources, true);
+    const removesLocalProof = Array.from(previousManual.keys()).some(
+      (key) => !nextManual.has(key) && !baseManual.has(key),
     );
     if (removesLocalProof) collisions++;
     const evidence = {

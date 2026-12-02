@@ -2,6 +2,8 @@ import { indexReviewState, type ReviewStateIndex } from "../commits/stateIndex";
 import { ImportSourcePool } from "./approvalEvidence";
 import { compareImportObject, type ImportObjectDiff } from "./approvalDiff";
 import { importIdentityIndex, naturalImportIdentity } from "./approvalIdentity";
+import { reviewFieldKey } from "./reviewSelection";
+import type { EvidenceLocation } from "./resolveEvidence";
 import { buildImportApprovalPlan } from "./review";
 import {
   stageImportReviewObject,
@@ -123,9 +125,21 @@ function scopeState(
 function reviewedRules(
   state: LegacyStorageState,
   objectId: string,
+  excluded: EvidenceLocation[],
 ): ReviewedImportRule[] {
+  const keys = new Set(excluded.map(reviewFieldKey));
   return state.rules
-    .filter((rule) => rule.objectId === objectId)
+    .filter(
+      (rule) =>
+        rule.objectId === objectId &&
+        !keys.has(
+          reviewFieldKey({
+            objectId,
+            field: rule.field,
+            target: rule.target?.kind === "object" ? undefined : rule.target,
+          }),
+        ),
+    )
     .map((rule) => {
       if (rule.target?.kind !== "funding") return rule;
       const funding = state.financingRules?.find(
@@ -191,7 +205,19 @@ function addIdentity(
   else index.set(key, [objectId]);
 }
 
-function dependenciesFor(object: LegacyStoredObject, index: ReviewStateIndex) {
+function dependenciesFor(
+  object: LegacyStoredObject,
+  index: ReviewStateIndex,
+  excluded: EvidenceLocation[],
+) {
+  const fields = new Set(
+    excluded.filter((entry) => !entry.target).map((entry) => entry.field),
+  );
+  const geographies = new Set(
+    excluded.flatMap((entry) =>
+      entry.target?.kind === "geography" ? [entry.target.id] : [],
+    ),
+  );
   const dependencies = new Map<string, LegacyStoredObject>();
   const errors = new Set<string>();
   const require = (id: unknown, type: unknown, label: string) => {
@@ -206,17 +232,21 @@ function dependenciesFor(object: LegacyStoredObject, index: ReviewStateIndex) {
   for (const [field, definition] of Object.entries(
     BurbotSchema[object.type]?.fields ?? {},
   )) {
-    if (definition.type === "reference" && object.values[field] !== undefined) {
-      require(object.values[field], definition.references, definition.label ??
-        field);
+    if (
+      definition.type === "reference" &&
+      !fields.has(field) &&
+      object.values[field] !== undefined
+    ) {
+      require(object.values[field], definition.references, definition.label ?? field);
     }
   }
   for (const assignment of index.rows("operatorAssignments", object.id)) {
     require(assignment.operatorId, "operator", "Operator");
   }
   for (const geography of index.rows("geographies", object.id)) {
-    if (geography.operatorId)
+    if (geography.operatorId && !geographies.has(String(geography.id))) {
       require(geography.operatorId, "operator", "Operator przypisania geograficznego");
+    }
   }
   return { dependencies: [...dependencies.values()], errors: [...errors] };
 }
@@ -327,6 +357,12 @@ export async function prepareBulkImport(
     }
   }
 
+  const exclusions = new Map<string, EvidenceLocation[]>();
+  for (const entry of session.excludedFields ?? []) {
+    const selected = exclusions.get(entry.objectId);
+    if (selected) selected.push(entry);
+    else exclusions.set(entry.objectId, [entry]);
+  }
   const dependencies = new Map<string, LegacyStoredObject[]>();
   const dependents = new Map<string, string[]>();
   const remaining = new Map<string, number>();
@@ -336,7 +372,7 @@ export async function prepareBulkImport(
       problem(id, "Brak obiektu lub jego klucza importu.");
       continue;
     }
-    const graph = dependenciesFor(object, preview);
+    const graph = dependenciesFor(object, preview, exclusions.get(id) ?? []);
     dependencies.set(id, graph.dependencies);
     for (const issue of graph.errors) problem(id, issue);
     const edges = graph.dependencies.filter((entry) =>
@@ -400,6 +436,7 @@ export async function prepareBulkImport(
 
     if (object && !problems.has(id)) {
       try {
+        const excluded = exclusions.get(id) ?? [];
         const input = scopeState(preview, id, importedDependencies);
         input.importSources = importedSources(object, preview);
         const before = scopeState(
@@ -421,6 +458,7 @@ export async function prepareBulkImport(
             ...session,
             previewState: input,
             approvedObjectIdByImportKey: localLinks,
+            excludedFields: excluded,
           },
           id,
           before,
@@ -429,7 +467,7 @@ export async function prepareBulkImport(
           before,
           {
             ...approval,
-            reviewRules: reviewedRules(input, id),
+            reviewRules: reviewedRules(input, id, excluded),
           },
           uuid,
           now,

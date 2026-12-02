@@ -107,18 +107,20 @@ The extraction discriminator remains `type` (`text`, `attribute`, `selection`, `
 
 `src/sidepanel/workspace.js` remains the legacy DOM-oriented workspace during the migration, but its extraction boundary now goes through typed rule helpers and the typed picker RPC client. This avoids rewriting the workspace UI just to introduce transport types.
 
-## Portable JSON import and export
+## AI Import and Portable JSON
+
+The side panel accepts **AI Import v1** and **Portable Import v1** through **Import JSON**. For AI output, use `"format": "burbot-ai-import"`, `"version": 1` and the business objects. Attach a URL and any exact quote to the relevant field. Burbot checks the quote against a saved snapshot or a matching open Firefox tab and computes Unicode offsets. URL-only citations and quotes that could not be verified stay visible in Import Review and survive Commit and export. A verified HTML copy can be used to create an inactive selector draft after approval into View.
 
 Import Review compares each import with the current View. If a local edit would be overwritten, the comparison shows the saved SQLite value, the current View value, and the proposed value. It includes nested rows and shows source changes separately from business values.
 
 **Akceptuj wszystkie** opens a summary for the pending objects. A confirmed batch stages them in dependency order in View. Resolve any listed conflicts and refresh the comparison to retry. Use **Zapis zmian** when you are ready to commit to SQLite.
 
-The side panel accepts **Burbot Import v1** JSON through **Import JSON**. This is a facts + provenance format, not an extraction-rule format. Imported values never create CSS/XPath selectors or durable extraction rules.
+- [AI Import v1 example](examples/ai-import-v1.example.json)
+- [AI analysis prompt](import/import.md)
+- [Portable Import v1 example](examples/portable-import-v1.example.json)
+- [Import contracts and source support](docs/portable-import-v1.md)
 
-Current reference files:
-
-- `examples/portable-import-v1.example.json` — complete importable example with Operator, Project, Recruitment, contacts, typed file metadata, file evidence and financing;
-- `docs/portable-import-v1.md` — format rules and field semantics.
+### Portable Import v1 ranges
 
 Character ranges are zero-based, end-exclusive and measured in Unicode code points:
 
@@ -206,9 +208,9 @@ Projects and recruitments can have multiple operators through `objects[].operato
 }
 ```
 
-Import is additive and atomic: the full document is validated before the new state is committed, and the workspace revision is incremented once. If an imported field is later edited or re-extracted, its old imported evidence is discarded so stale provenance is not retained.
+Import validates the business structure before opening Import Review. Review approval stages values in View for Commit to SQLite. If a field's value changes, its prior evidence is cleared. Reimport of an unchanged value retains existing verified evidence and merges independent citations.
 
-**Eksportuj zestaw** and **Eksportuj wszystkie dane JSON** now export the same portable v1 format accepted by Import (`burbot-portable-*.json`). Export includes stable keys, local `$ref` dependencies, files and metadata, operators, geography, financing, contacts, source snapshots and supported evidence. Each object appears once. `objects[].source_url` preserves its source page independently of evidence. Reimporting an unchanged export uses the existing review/approval workflow and matches existing objects and rows by their stable keys.
+**Eksportuj zestaw** and **Eksportuj wszystkie dane JSON** produce Portable v1 (`burbot-portable-*.json`). Export includes stable keys, local `$ref` dependencies, files and metadata, operators, geography, financing, contacts, source snapshots, verified text evidence and unresolved source references. Each object appears once. `objects[].source_url` preserves its source page independently of evidence. Reimporting an unchanged export uses the existing review and approval workflow and matches existing objects and rows by stable key.
 
 Older `burbot-ai-view` and workspace-state JSON files remain readable through a compatibility conversion. This transfers business data, not executable extraction rules or UI/draft state. System timestamps are assigned on commit. Files are represented by URL and any captured text; their binary bytes are not embedded.
 
@@ -490,6 +492,8 @@ navigation, partial saves with the real review engine, undo, and layouts from
 rebase, persisted decisions, provenance, stale decisions and reference dependencies. It does not write to SQLite or replace
 testing the installed extension in Firefox. Set `BURBOT_CHROMIUM` to use an
 existing Chromium executable, and `BURBOT_UI_SCREENSHOTS` to save screenshots.
+
+Run the AI Import resolver, review and SQLite round-trip tests with `npm run test:ai-import`. For HTML highlighting and PDF capture in Firefox, run `npx playwright install firefox` and `npm run test:ai-import:ui`.
 
 For manual loading:
 
