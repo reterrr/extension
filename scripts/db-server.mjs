@@ -6,13 +6,17 @@ import { createServer } from "node:http";
 import {
   existsSync,
   mkdirSync,
-  readFileSync,
   statSync,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBackendSyncStore, LocalSyncError } from "./db/backend-sync.mjs";
 import { writeSelectorTrees } from "./db/selectors.mjs";
+import { syncGeographies, validateGeographies } from "./db/geography.mjs";
+import {
+  assertWorkspaceState, readWorkspaceState, setWorkspaceSchemaVersion,
+  WORKSPACE_SCHEMA, WORKSPACE_SCHEMA_VERSION, writeWorkspaceState,
+} from "./db/workspace-state.mjs";
 import { migrateLegacySelectors } from "../src/shared/selectors/migration.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -22,7 +26,6 @@ const DATABASE_PATH = resolve(
   ROOT,
   process.env.BURBOT_DB_PATH || "./data/burbot.sqlite",
 );
-const SCHEMA_PATH = resolve(ROOT, "scripts/db/schema.sql");
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 const MAX_LOCAL_FILE_BYTES = 100 * 1024 * 1024;
 const LOCAL_FILE_TYPES = new Set([
@@ -48,10 +51,19 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
 mkdirSync(dirname(DATABASE_PATH), { recursive: true });
 
 const db = new Database(DATABASE_PATH);
+const existingSchemaVersion = db.pragma("user_version", { simple: true });
+if (existingSchemaVersion > WORKSPACE_SCHEMA_VERSION) {
+  db.close();
+  throw new Error(`Unsupported SQLite schema version ${existingSchemaVersion}.`);
+}
+if (db.pragma("table_info(geographies)").some(({ name }) => name === "value")) {
+  db.close();
+  throw new Error(`Stop the DB service and run node scripts/migrate-geography-teryt.mjs --db "${DATABASE_PATH}" --apply before restarting.`);
+}
 db.pragma("foreign_keys = ON");
 db.pragma("journal_mode = WAL");
 db.pragma("synchronous = NORMAL");
-db.exec(readFileSync(SCHEMA_PATH, "utf8"));
+db.exec(WORKSPACE_SCHEMA);
 
 function ensureColumn(table, column, definition) {
   const columns = new Set(
@@ -145,7 +157,6 @@ ensureColumn("recruitments", "application_instructions", "TEXT");
 ensureColumn("recruitments", "funding_rules", "TEXT");
 ensureColumn("recruitments", "funding_verified_at", "TEXT");
 ensureColumn("recruitments", "funding_verification_url", "TEXT");
-ensureColumn("geographies", "operator_object_id", "TEXT");
 
 db.transaction(() => {
   ensureColumn("backend_workspace_identity", "continuous_mode", "INTEGER CHECK (continuous_mode IN (0,1))");
@@ -167,28 +178,10 @@ db.transaction(() => {
     CREATE INDEX IF NOT EXISTS backend_sync_leases ON backend_sync_operations
       (workspace_uuid, lease_until) WHERE lease_until > 0;
   `);
-  db.pragma("user_version = 17");
+  setWorkspaceSchemaVersion(db);
 })();
 
-db.prepare(
-  `INSERT INTO app_meta(key, value) VALUES ('schema_version', '17')
-   ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-).run();
-
 const backendSync = createBackendSyncStore(db);
-
-function assertState(value) {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    value.version !== 1 ||
-    !Number.isInteger(value.revision) ||
-    !Array.isArray(value.objects) ||
-    !Array.isArray(value.rules)
-  ) {
-    throw new Error("Invalid Burbot workspace state.");
-  }
-}
 
 function nullableText(value) {
   if (value === undefined || value === null || value === "") return null;
@@ -217,25 +210,6 @@ function json(value) {
   return JSON.stringify(value ?? null);
 }
 
-function geographyTable(type) {
-  switch (type) {
-    case "POLSKA":
-      return "polska_objects";
-    case "WOJEWODZTWO":
-      return "wojewodztwo_objects";
-    case "PODREGION":
-      return "podregion_objects";
-    case "POWIAT":
-      return "powiat_objects";
-    case "GMINA":
-      return "gmina_objects";
-    case "MIASTO_NA_PRAWACH_POWIATU":
-      return "miasto_na_prawach_powiatu_objects";
-    default:
-      throw new Error(`Unsupported geography type: ${String(type)}.`);
-  }
-}
-
 function clearMaterializedTables() {
   db.exec(`
     DELETE FROM recruitment_operators;
@@ -244,8 +218,6 @@ function clearMaterializedTables() {
     DELETE FROM recruitments;
     DELETE FROM projects;
     DELETE FROM operators;
-    DELETE FROM geographies;
-    DELETE FROM geography_groups;
     DELETE FROM extraction_rules;
     DELETE FROM field_evidence;
     DELETE FROM file_sources;
@@ -315,52 +287,6 @@ function objectDbId(objectId) {
   const row = selectWorkspaceObjectId.get(String(objectId));
   if (!row) throw new Error(`Missing workspace object ${String(objectId)}.`);
   return Number(row.db_id);
-}
-
-function syncGeographies(state) {
-  const geographies = state.geographies ?? [];
-  const groupByObject = new Map();
-
-  const insertGroup = db.prepare(
-    "INSERT INTO geography_groups(object_id) VALUES (?)",
-  );
-  const insertGeography = db.prepare(`
-    INSERT INTO geographies(
-      legacy_id, object_id, geography_group_id, type, role,
-      geography_object_id, value, operator_object_id
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  for (const entry of geographies) {
-    const objectId = String(entry.objectId);
-    let groupId = groupByObject.get(objectId);
-    if (!groupId) {
-      groupId = Number(insertGroup.run(objectId).lastInsertRowid);
-      groupByObject.set(objectId, groupId);
-    }
-
-    const table = geographyTable(String(entry.type));
-    db.prepare(`INSERT OR IGNORE INTO ${table}(value) VALUES (?)`).run(
-      String(entry.value),
-    );
-    const dictionary = db
-      .prepare(`SELECT id FROM ${table} WHERE value = ?`)
-      .get(String(entry.value));
-    if (!dictionary) throw new Error("Could not resolve geography dictionary row.");
-
-    insertGeography.run(
-      String(entry.id),
-      objectId,
-      groupId,
-      String(entry.type),
-      String(entry.role),
-      Number(dictionary.id),
-      String(entry.value),
-      entry.operatorId ? String(entry.operatorId) : null,
-    );
-  }
-
-  return groupByObject;
 }
 
 function syncBusinessTables(state, groupByObject) {
@@ -751,12 +677,16 @@ function syncPayloadRows(table, prefix, records) {
 }
 
 const persistStateTransaction = db.transaction((state) => {
-  assertState(state);
   const previous = loadState();
+  try {
+    validateGeographies(state, previous);
+  } catch (error) {
+    throw new LocalSyncError(422, error.message);
+  }
   clearMaterializedTables();
   syncWorkspaceObjects(state);
   writeSelectorTrees(db, state, previous);
-  const groupByObject = syncGeographies(state);
+  const groupByObject = syncGeographies(db, state);
   syncBusinessTables(state, groupByObject);
   syncOperatorContacts(state);
   syncExtractionRules(state);
@@ -770,31 +700,27 @@ const persistStateTransaction = db.transaction((state) => {
     state.documentRequirements ?? [],
   );
 
-  db.prepare(`
-    INSERT INTO workspace_state(id, revision, state_json, updated_at)
-    VALUES (1, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      revision = excluded.revision,
-      state_json = excluded.state_json,
-      updated_at = excluded.updated_at
-  `).run(state.revision, JSON.stringify(state), new Date().toISOString());
+  writeWorkspaceState(db, state);
 });
 
 function loadState() {
-  const row = db
-    .prepare("SELECT state_json FROM workspace_state WHERE id = 1")
-    .get();
-  if (!row) return null;
-  const state = JSON.parse(String(row.state_json));
-  assertState(state);
-  return state;
+  return readWorkspaceState(db);
 }
 
-function saveState(state) {
+const saveState = db.transaction((state, ifMatch) => {
+  assertWorkspaceState(state);
+  const current = loadState();
+  if (
+    (current || ifMatch !== undefined) &&
+    (ifMatch !== `"${current?.revision ?? 0}"` || state.revision !== (current?.revision ?? 0) + 1)
+  ) {
+    throw new LocalSyncError(409, "The SQLite workspace revision changed. Reload before writing.");
+  }
   persistStateTransaction(state);
-}
+});
 
 const commitReviewedState = db.transaction(({ state, expectedRevision, operation, reviewedObjectIds }) => {
+  assertWorkspaceState(state);
   const before = loadState();
   if ((before?.revision ?? 0) !== expectedRevision || state.revision !== expectedRevision + 1)
     throw new LocalSyncError(409, "The SQLite workspace revision changed during review.");
@@ -810,14 +736,11 @@ const resetTransaction = db.transaction(() => {
   db.exec("UPDATE selectors SET active_version_uuid = NULL; DELETE FROM selectors;");
   clearMaterializedTables();
   db.exec(`
+    DELETE FROM geographies;
+    DELETE FROM geography_groups;
+    DELETE FROM geography_objects;
     DELETE FROM workspace_objects;
     DELETE FROM workspace_state;
-    DELETE FROM polska_objects;
-    DELETE FROM wojewodztwo_objects;
-    DELETE FROM podregion_objects;
-    DELETE FROM powiat_objects;
-    DELETE FROM gmina_objects;
-    DELETE FROM miasto_na_prawach_powiatu_objects;
     DELETE FROM local_file_blobs;
   `);
 });
@@ -869,7 +792,7 @@ function setCors(req, res) {
 
   if (origin) res.setHeader("Access-Control-Allow-Origin", origin);
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, If-Match");
   res.setHeader("Vary", "Origin");
   return true;
 }
@@ -1030,7 +953,7 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === "POST" && pathname === "/state/commit") {
       const request = await readJsonBody(req);
-      const sync = commitReviewedState(request);
+      const sync = commitReviewedState.immediate(request);
       sendJson(res, 200, { ok: true, revision: request.state.revision, ...sync });
       return;
     }
@@ -1048,7 +971,7 @@ const server = createServer(async (req, res) => {
 
     if (req.method === "PUT" && pathname === "/state") {
       const state = await readJsonBody(req);
-      saveState(state);
+      saveState.immediate(state, req.headers["if-match"]);
       sendJson(res, 200, { ok: true, revision: state.revision });
       return;
     }

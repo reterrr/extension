@@ -1,3 +1,5 @@
+import { geographyEvidenceField } from "../domain/geography.js";
+
 export const identityKey = ({ localObjectId, target }) =>
   JSON.stringify([localObjectId, target?.kind ?? null, target?.id ?? null]);
 
@@ -16,8 +18,35 @@ export function entityFor(registry, identity) {
 export function fieldFor(registry, identity, localKey) {
   const alias =
     !identity.target && registry.aliases[identity.localType]?.fields[localKey];
-  return entityFor(registry, identity)?.fields.find(
-    (field) => field.localKey === (alias || localKey),
+  const fields = entityFor(registry, identity)?.fields;
+  if (
+    identity.target?.kind === "geography" &&
+    localKey === geographyEvidenceField
+  ) {
+    // Existing selectors still address the durable evidence field.
+    return (
+      fields?.find((field) => field.localKey === "name") ??
+      fields?.find((field) => field.localKey === geographyEvidenceField)
+    );
+  }
+  return fields?.find((field) => field.localKey === (alias || localKey));
+}
+
+export const geographySchemaChanged = Object.freeze({
+  code: "GEOGRAPHY_SCHEMA_CHANGED",
+  message:
+    "Refresh the backend schema and review the pending geography values using the official name and code.",
+});
+
+export function usesLegacyGeographyValue(changes) {
+  return changes.some(
+    ({ identity, fields }) =>
+      identity.target?.kind === "geography" &&
+      fields.some(
+        ({ localKey, persistentKey }) =>
+          localKey === geographyEvidenceField ||
+          persistentKey === geographyEvidenceField,
+      ),
   );
 }
 
@@ -52,6 +81,8 @@ export function localRecords(state) {
       const parent = roots.get(String(row.objectId));
       if (!parent || typeof row.id !== "string" || !row.id) continue;
       const type = parent.type === "nabor" ? "recruitment" : parent.type;
+      const values = { ...row, [type + "_owner"]: parent.id };
+      if (kind === "geography") delete values.value;
       records.push({
         identity: {
           localObjectId: parent.id,
@@ -62,11 +93,11 @@ export function localRecords(state) {
           row.label ??
             row.display_name ??
             row.name ??
-            row.value ??
+            values.value ??
             row.company_size ??
             row.id,
         ),
-        values: { ...row, [type + "_owner"]: parent.id },
+        values,
       });
     }
   }

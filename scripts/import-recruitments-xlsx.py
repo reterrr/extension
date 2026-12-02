@@ -90,10 +90,7 @@ STATUS_MAP = {
     "canceled": "ANULOWANY",
 }
 
-ROLE_MAP = {
-    "include": "OBEJMUJE",
-    "exclude": "WYKLUCZA",
-}
+ROLE_MAP = common.GEOGRAPHY_ROLES
 
 
 def read_workbook(
@@ -511,7 +508,7 @@ def validate_input(
 ) -> tuple[
     dict[str, dict[str, str]],
     dict[str, dict[str, str]],
-    dict[str, tuple[str, str]],
+    dict[str, dict[str, Any]],
 ]:
     operator_by_id = {row["operator_id"]: row for row in operators}
     project_by_id = {row["projekt_id"]: row for row in projects}
@@ -529,7 +526,7 @@ def validate_input(
 
     used_geo_ids: set[str] = set()
     linked_recruitments: set[str] = set()
-    pair_set: set[tuple[str, str, str]] = set()
+    pair_set = set()
     link_ids: set[str] = set()
 
     for row in recruitments:
@@ -602,7 +599,10 @@ def validate_input(
             raise ValueError(
                 f"{link_id}: unsupported geography role {row['typ']!r}."
             )
-        pair = (rid, geo_id, role)
+        operator = row.get("operator_id") or recruitment_by_id[rid]["operator_id"]
+        if operator not in operator_by_id:
+            raise ValueError(f"{link_id}: unknown geography operator {operator!r}.")
+        pair = (rid, operator, geo_id, role)
         if pair in pair_set:
             raise ValueError(
                 f"Duplicate recruitment/geography/role: {rid} / {geo_id} / {role}."
@@ -622,6 +622,10 @@ def validate_input(
         geo_id: common.canonical_geography(geo_by_id[geo_id], geo_by_id, catalog)
         for geo_id in used_geo_ids
     }
+    canonical_pairs = {(rid, operator, common.geography_identity(canonical[geo_id]), role)
+                       for rid, operator, geo_id, role in pair_set}
+    if len(canonical_pairs) != len(pair_set):
+        raise ValueError("Multiple Workbook geography rows refer to the same official recruitment/operator/role condition.")
     return project_by_id, operator_by_id, canonical
 
 
@@ -630,7 +634,7 @@ def merge_recruitments(
     projects: list[dict[str, str]],
     recruitments: list[dict[str, str]],
     geo_recruitments: list[dict[str, str]],
-    canonical_geo: dict[str, tuple[str, str]],
+    canonical_geo: dict[str, dict[str, Any]],
     source_name: str,
 ) -> dict[str, int]:
     objects = state.setdefault("objects", [])
@@ -643,7 +647,9 @@ def merge_recruitments(
     operator_object_ids: dict[str, str] = {}
 
     referenced_project_ids = sorted({row["projekt_id"] for row in recruitments})
-    referenced_operator_ids = sorted({row["operator_id"] for row in recruitments})
+    main_operator = {row["nabor_id"]: row["operator_id"] for row in recruitments}
+    referenced_operator_ids = sorted(set(main_operator.values()) |
+                                     {row["operator_id"] for row in geo_recruitments if row.get("operator_id")})
 
     for project_key in referenced_project_ids:
         project = common.find_by_stable_key(objects, "project", project_key)
@@ -978,16 +984,31 @@ def merge_recruitments(
         if str(row.get("objectId", "")) not in imported_object_ids
     ]
     imported_geography_rows: list[dict[str, Any]] = []
+    assignments = state.setdefault("operatorAssignments", [])
+    assigned = {(row["objectId"], row["operatorId"]) for row in assignments}
     for row in geo_recruitments:
-        recruitment = imported_objects[row["nabor_id"]]
-        geo_type, geo_value = canonical_geo[row["miejscowosc_id"]]
+        key = row["nabor_id"]
+        recruitment = imported_objects[key]
+        operator_key = row.get("operator_id") or main_operator[key]
+        operator_id = operator_object_ids[operator_key]
+        for linked_key, role in [(main_operator[key], "GLOWNY"), (operator_key, "DODATKOWY")]:
+            linked_id = operator_object_ids[linked_key]
+            pair = (str(recruitment["id"]), linked_id)
+            if pair not in assigned:
+                assignments.append({
+                    "id": f"xlsx:{key}:operator:{linked_id}",
+                    "objectId": pair[0],
+                    "operatorId": linked_id,
+                    "operatorType": role,
+                })
+                assigned.add(pair)
         imported_geography_rows.append(
             {
                 "id": row["id"],
                 "objectId": str(recruitment["id"]),
-                "type": geo_type,
+                "operatorId": operator_id,
+                **canonical_geo[row["miejscowosc_id"]],
                 "role": ROLE_MAP[row["typ"].strip().casefold()],
-                "value": geo_value,
             }
         )
     state["geographies"].extend(imported_geography_rows)
@@ -1031,8 +1052,8 @@ def main() -> int:
     parser.add_argument(
         "--geography-source",
         type=Path,
-        default=Path("src/shared/types/geography.ts"),
-        help="Path to Burbot geography.ts catalog.",
+        default=common.GEOGRAPHY_CATALOG,
+        help="Path to the generated TERC and NUTS geography catalog.",
     )
     parser.add_argument(
         "--dry-run",

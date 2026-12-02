@@ -1,3 +1,4 @@
+import { geographyConditionKey, geographyFields } from "../domain/geography.js";
 import { importDocumentIntoState } from "./format";
 import type { ImportApprovalPlan } from "./review";
 import type {
@@ -483,36 +484,28 @@ function stageExistingObjectUpdate(
         importedRow.importKey &&
         (candidate.importKey === importedRow.importKey || String(candidate.id) === importedRow.importKey),
     );
-    row ??= (state.geographies ?? []).find(
-      (candidate) =>
-        candidate.objectId === target.id &&
-        candidate.type === importedRow.type &&
-        candidate.role === importedRow.role &&
-        candidate.value === importedRow.value &&
-        String(candidate.operatorId ?? "") ===
-          String(importedOperatorIdMap.get(importedRow.operatorId ?? "") ?? importedRow.operatorId ?? ""),
+    const operatorId = importedRow.operatorId
+      ? importedOperatorIdMap.get(importedRow.operatorId) ?? importedRow.operatorId
+      : undefined;
+    const scoped = { ...importedRow, objectId: target.id, operatorId };
+    const condition = geographyConditionKey(scoped);
+    const matches = (state.geographies ?? []).filter(
+      (candidate) => geographyConditionKey(candidate) === condition,
     );
+    const duplicate = row ? geographyConditionKey(row) !== condition && matches.length > 0 : matches.length > 1;
+    if (duplicate) {
+      throw new Error(`Konflikt warunku geograficznego ${importedRow.name} (${importedRow.importKey}).`);
+    }
+    row ??= matches[0];
     if (row) {
-      row.importKey = importedRow.importKey;
-      row.type = importedRow.type;
-      row.role = importedRow.role;
-      row.value = importedRow.value;
-      row.operatorId = importedRow.operatorId
-        ? importedOperatorIdMap.get(importedRow.operatorId) ?? importedRow.operatorId
-        : undefined;
+      if (importedRow.type !== "PODREGION") delete row.nutsCode;
+      Object.assign(row, geographyFields(importedRow), {
+        importKey: importedRow.importKey,
+        role: importedRow.role,
+        operatorId,
+      });
     } else {
-      row = {
-        ...importedRow,
-        id: uuid(),
-        objectId: target.id,
-        ...(importedRow.operatorId
-          ? {
-              operatorId:
-                importedOperatorIdMap.get(importedRow.operatorId) ??
-                importedRow.operatorId,
-            }
-          : {}),
-      };
+      row = { ...scoped, id: uuid() };
       (state.geographies ||= []).push(row);
     }
     importedTargetIdMap.set(

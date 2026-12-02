@@ -1902,20 +1902,25 @@ test("portable import v1 supports geography, contacts, documents and B2C financi
       importKey: row.importKey,
       type: row.type,
       role: row.role,
-      value: row.value,
+      name: row.name,
+      terytCode: row.terytCode,
+      ...(row.nutsCode ? { nutsCode: row.nutsCode } : {}),
     })),
     [
       {
         importKey: "geo-maz",
         type: "WOJEWODZTWO",
         role: "OBEJMUJE",
-        value: "mazowieckie",
+        name: "mazowieckie",
+        terytCode: "14",
       },
       {
         importKey: "geo-warszawa",
         type: "PODREGION",
         role: "WYKLUCZA",
-        value: "miasto Warszawa",
+        name: "Miasto Warszawa",
+        terytCode: null,
+        nutsCode: "PL911",
       },
     ],
   );
@@ -2152,7 +2157,7 @@ test("existing object approval merges imported geography contacts and documents"
   assert.equal(
     projectStaged.state.geographies.find(
       (row) => row.objectId === project.id && row.importKey === "geo-existing",
-    )?.value,
+    )?.name,
     "mazowieckie",
   );
   assert.deepEqual(

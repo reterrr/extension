@@ -1,3 +1,5 @@
+import { geographyEvidenceField, geographyFields, normalizeGeographySearch } from "../shared/domain/geography.js";
+import type { GeographyIdentity, GeographyRole } from "../shared/types/geography";
 import "../shared/domain/geographyRuntime";
 import { readWorkspaceState } from "./workspaceData";
 import "./geographyStyles";
@@ -110,8 +112,12 @@ function chosenObject(): LegacyStoredObject | undefined {
   return state.objects.find((object) => object.id === activeId);
 }
 
-function geographyLabel(value: string): string {
-  return BurbotGeography.catalog.find((entry) => entry.value === value)?.label ?? value;
+function geographyMetadata(row: GeographyIdentity): string {
+  return [
+    BurbotGeography.types[row.type],
+    row.terytCode ? `TERYT: ${row.terytCode}` : row.nutsCode ? `NUTS 3: ${row.nutsCode}` : null,
+    BurbotGeography.find(row)?.context,
+  ].filter(Boolean).join(" · ");
 }
 
 function operatorAssignments(objectId: string) {
@@ -180,14 +186,6 @@ function renderGeographyOperatorSelect(object: LegacyStoredObject): string {
   return select.value;
 }
 
-function normalizeSearch(value: string): string {
-  return value
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLocaleLowerCase("pl-PL")
-    .trim();
-}
-
 function keepControlInPlace(
   element: HTMLElement,
   beforeTop: number,
@@ -217,15 +215,10 @@ function keepControlInPlace(
 }
 
 function matchingCatalog(type: string, query: string) {
-  const needle = normalizeSearch(query);
+  const terms = normalizeGeographySearch(query).split(" ").filter(Boolean);
   return BurbotGeography.catalog
     .filter((entry) => entry.type === type)
-    .filter((entry) => {
-      if (!needle) return true;
-      return normalizeSearch(
-        `${entry.label} ${entry.context ?? ""} ${entry.value} ${entry.search}`,
-      ).includes(needle);
-    })
+    .filter((entry) => terms.every((term) => entry.search.includes(term)))
     .slice(0, 20);
 }
 
@@ -233,7 +226,7 @@ function hasEvidenceRule(objectId: string, geographyId: string): boolean {
   return state.rules.some(
     (rule) =>
       rule.objectId === objectId &&
-      rule.field === "value" &&
+      rule.field === geographyEvidenceField &&
       rule.target?.kind === "geography" &&
       rule.target.id === geographyId,
   );
@@ -273,14 +266,14 @@ async function captureSelectedText(
   const candidate = createCapturedExtractionInput(response.value, option);
   await data("ASSIGN", {
     objectId: object.id,
-    field: "value",
+    field: geographyEvidenceField,
     target: { kind: "geography", id: row.id },
-    value: row.value,
+    value: row.name,
     candidate,
   });
 
   notice(
-    `Zapisano potwierdzenie: „${option.raw}” → ${geographyLabel(row.value)}.`,
+    `Zapisano potwierdzenie: „${option.raw}” → ${row.name}.`,
   );
 }
 
@@ -295,10 +288,10 @@ function geographyRowCard(
   copy.className = "geography-copy";
 
   const title = document.createElement("strong");
-  title.textContent = geographyLabel(row.value);
+  title.textContent = row.name;
 
   const meta = document.createElement("small");
-  meta.textContent = `${BurbotGeography.roles[row.role] ?? row.role} · ${BurbotGeography.types[row.type] ?? row.type}`;
+  meta.textContent = [geographyMetadata(row), BurbotGeography.roles[row.role]].join(" · ");
 
   const badges = document.createElement("span");
   badges.className = "geography-badges";
@@ -544,12 +537,7 @@ function renderSearch(object: LegacyStoredObject): void {
     const title = document.createElement("strong");
     title.textContent = entry.label;
     const meta = document.createElement("small");
-    meta.textContent = [
-      BurbotGeography.types[entry.type] ?? entry.type,
-      entry.context,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    meta.textContent = geographyMetadata(entry);
     button.append(title, meta);
 
     button.onclick = () => {
@@ -559,13 +547,13 @@ function renderSearch(object: LegacyStoredObject): void {
         objectId: object.id,
         geographyType: entry.type,
         geographyRole: role.value,
-        value: entry.value,
+        geography: geographyFields(entry),
         operatorId,
       })
         .then(() => {
           search.value = "";
           scheduleGeographyUiPersist();
-          notice(`Dodano: ${BurbotGeography.roles[role.value]} ${entry.label}.`);
+          notice(`Dodano: ${BurbotGeography.roles[role.value as GeographyRole]} ${entry.label}.`);
           render();
           keepControlInPlace(addPanel, beforeTop, search);
         })

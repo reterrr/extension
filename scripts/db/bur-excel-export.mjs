@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { findGeography } from "../../src/shared/domain/geographyCatalog.js";
+import { geographyKey } from "../../src/shared/domain/geography.js";
 import "../../src/shared/domain/schema.js";
 import { buildXlsxWorkbook, excelDate } from "./xlsx.mjs";
 
@@ -88,8 +89,8 @@ export const SHEET_HEADERS = Object.freeze({
   ],
   Projekty_Operatorzy: ["id", "projekt_id", "operator_id", "typ"],
   Nabory_Operatorzy: ["id", "nabor_id", "operator_id", "typ"],
-  Geografia_Slownik: ["geo_id", "parent_geo_id", "poziom", "geo_typ", "nazwa", "canonical_geo_id"],
-  Geografia_Projekty: ["geo_projekt_id", "projekt_id", "operator_id", "geo_id"],
+  Geografia_Slownik: ["geo_id", "parent_geo_id", "poziom", "geo_typ", "nazwa", "canonical_geo_id", "teryt_code", "nuts_code"],
+  Geografia_Projekty: ["geo_projekt_id", "projekt_id", "operator_id", "geo_id", "typ"],
   Geografia_Nabory: ["id", "nabor_id", "operator_id", "miejscowosc_id", "typ"],
 });
 
@@ -103,53 +104,6 @@ const RECRUITMENT_STATUS = {
   ZAKONCZONY: "zamknięty",
   ANULOWANY: "anulowany",
 };
-const PODREGION_WOJ = new Map([
-  ...["jeleniogórski", "legnicko-głogowski", "wałbrzyski", "wrocławski", "miasto Wrocław"].map((x) => [x, "dolnośląskie"]),
-  ...["bydgosko-toruński", "grudziądzki", "inowrocławski", "świecki", "włocławski"].map((x) => [x, "kujawsko-pomorskie"]),
-  ...["bialski", "chełmsko-zamojski", "lubelski", "puławski"].map((x) => [x, "lubelskie"]),
-  ...["gorzowski", "zielonogórski"].map((x) => [x, "lubuskie"]),
-  ...["łódzki", "miasto Łódź", "piotrkowski", "sieradzki", "skierniewicki"].map((x) => [x, "łódzkie"]),
-  ...["krakowski", "miasto Kraków", "nowosądecki", "nowotarski", "oświęcimski", "tarnowski"].map((x) => [x, "małopolskie"]),
-  ...["ciechanowski", "ostrołęcki", "radomski", "płocki", "siedlecki", "żyrardowski", "miasto Warszawa", "warszawski wschodni", "warszawski zachodni"].map((x) => [x, "mazowieckie"]),
-  ...["nyski", "opolski"].map((x) => [x, "opolskie"]),
-  ...["krośnieński", "przemyski", "rzeszowski", "tarnobrzeski"].map((x) => [x, "podkarpackie"]),
-  ...["białostocki", "łomżyński", "suwalski"].map((x) => [x, "podlaskie"]),
-  ...["chojnicki", "gdański", "starogardzki", "słupski", "trójmiejski"].map((x) => [x, "pomorskie"]),
-  ...["bielski", "bytomski", "częstochowski", "gliwicki", "katowicki", "rybnicki", "sosnowiecki", "tyski"].map((x) => [x, "śląskie"]),
-  ...["kielecki", "sandomiersko-jędrzejowski"].map((x) => [x, "świętokrzyskie"]),
-  ...["elbląski", "ełcki", "olsztyński"].map((x) => [x, "warmińsko-mazurskie"]),
-  ...["kaliski", "koniński", "leszczyński", "pilski", "poznański", "miasto Poznań"].map((x) => [x, "wielkopolskie"]),
-  ...["koszaliński", "miasto Szczecin", "szczecinecko-pyrzycki", "szczeciński"].map((x) => [x, "zachodniopomorskie"]),
-]);
-
-function parseEnum(source, enumName) {
-  const match = source.match(new RegExp(`export\\s+enum\\s+${enumName}\\s*\\{([\\s\\S]*?)\\n\\}`));
-  if (!match) return new Map();
-  return new Map([...match[1].matchAll(/\s*([A-Z0-9_]+)\s*=\s*"([^"]+)"\s*,?/g)].map((m) => [m[1], m[2]]));
-}
-
-function catalogFrom(source) {
-  const powiat = parseEnum(source, "Powiat");
-  const cities = parseEnum(source, "MiastoNaPrawachPowiatu");
-  const gmina = parseEnum(source, "Gmina");
-  const parentPrefixes = [
-    ...[...powiat].map(([key, value]) => ({
-      key,
-      value,
-      type: "POWIAT",
-    })),
-    ...[...cities].map(([key, value]) => ({
-      key: key.replace("_MIASTO_", "_"),
-      value,
-      type: "MIASTO_NA_PRAWACH_POWIATU",
-    })),
-  ].sort((a, b) => b.key.length - a.key.length);
-  return {
-    parentPrefixes,
-    gminaByValue: new Map([...gmina].map(([key, value]) => [value, key])),
-  };
-}
-
 const keyOf = (object) => String(object?.importKey || object?.id || "");
 const row = (headers, values) => headers.map((header) => values[header] ?? null);
 const dateCell = (value) => value ? excelDate(new Date(`${String(value).slice(0, 10)}T00:00:00Z`)) : null;
@@ -185,71 +139,27 @@ function fundingFor(state, objectId, size) {
     .sort((a, b) => Number(a.variant_no ?? 1) - Number(b.variant_no ?? 1))[0] ?? {};
 }
 
-function fnv1a(value) {
-  let hash = 0x811c9dc5;
-  for (const ch of String(value)) {
-    hash ^= ch.codePointAt(0);
-    hash = Math.imul(hash, 0x01000193);
+const geoType = {
+  POLSKA: "polska", WOJEWODZTWO: "wojewodztwo", PODREGION: "podregion",
+  POWIAT: "powiat", GMINA: "gmina", MIASTO_NA_PRAWACH_POWIATU: "miasto",
+};
+const geoLevel = { POLSKA: 0, WOJEWODZTWO: 1, PODREGION: 2, POWIAT: 3, GMINA: 4, MIASTO_NA_PRAWACH_POWIATU: 3 };
+const geoPrefix = { POLSKA: "PL", WOJEWODZTWO: "WOJ", PODREGION: "POD", POWIAT: "POW", GMINA: "GMI", MIASTO_NA_PRAWACH_POWIATU: "MNP" };
+
+function catalogEntry(row) {
+  const entry = findGeography(row);
+  if (!entry || entry.name !== row.name)
+    throw new Error(`Invalid or unmigrated geography ${row.id ?? geographyKey(row)}.`);
+  return entry;
+}
+
+function parentEntry(entry) {
+  if (entry.type === "GMINA") {
+    return findGeography({ type: entry.countyType, terytCode: entry.countyCode });
   }
-  return (hash >>> 0).toString(16).toUpperCase().padStart(8, "0");
+  if (entry.type === "WOJEWODZTWO" || entry.type === "POLSKA") return null;
+  return findGeography({ type: "WOJEWODZTWO", terytCode: entry.voivodeshipCode });
 }
-
-function slug(value) {
-  return String(value).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").toUpperCase().slice(0, 42) || "GEO";
-}
-
-function geoId(type, value) {
-  const prefix = { POLSKA: "PL", WOJEWODZTWO: "WOJ", PODREGION: "POD", POWIAT: "POW", GMINA: "GMI", MIASTO_NA_PRAWACH_POWIATU: "MNP" }[type] ?? "GEO";
-  return `GEO_${prefix}_${slug(value)}_${fnv1a(`${type}:${value}`)}`;
-}
-
-function gminaMeta(value, catalog) {
-  const key = catalog.gminaByValue.get(String(value));
-  if (!key) return null;
-  const base = key.replace(/_MIEJSKO_WIEJSKA$/, "").replace(/_MIEJSKA$/, "").replace(/_WIEJSKA$/, "");
-  const parent = catalog.parentPrefixes.find(({ key: prefix }) =>
-    base.startsWith(`${prefix}_`),
-  );
-  if (!parent) return null;
-  const locality = base.slice(parent.key.length + 1).replaceAll("_", " ");
-  return {
-    parentType: parent.type,
-    parentValue: parent.value,
-    name: `${key.endsWith("_MIEJSKA") ? "m. " : ""}${titleCase(locality)}`,
-  };
-}
-
-function geoMeta(type, value, catalog) {
-  const text = String(value ?? "");
-  if (type === "POLSKA") return { name: "Polska", level: 0 };
-  if (type === "WOJEWODZTWO") return { name: titleCase(text), level: 1, woj: text };
-  if (type === "PODREGION") {
-    const woj = PODREGION_WOJ.get(text) ?? null;
-    return { name: text, level: 2, woj, parentType: woj ? "WOJEWODZTWO" : null, parentValue: woj };
-  }
-  if (type === "POWIAT" || type === "MIASTO_NA_PRAWACH_POWIATU") {
-    const parts = text.split("|");
-    const woj = parts[0] || null;
-    const name = parts.at(-1) || text;
-    const city = type === "MIASTO_NA_PRAWACH_POWIATU";
-    return { name: city ? `m. ${titleCase(name)}` : titleCase(name), level: 3, woj, powiat: city ? `m. ${titleCase(name)}` : titleCase(name), parentType: woj ? "WOJEWODZTWO" : null, parentValue: woj };
-  }
-  if (type === "GMINA") {
-    const gmina = gminaMeta(text, catalog);
-    const woj = gmina?.parentValue?.split("|")[0] ?? null;
-    return {
-      name: gmina?.name ?? text,
-      level: 4,
-      woj,
-      powiat: gmina?.parentValue?.split("|").at(-1) ?? null,
-      parentType: gmina?.parentType ?? null,
-      parentValue: gmina?.parentValue ?? null,
-    };
-  }
-  return { name: text, level: 9 };
-}
-
-const geoType = (type) => ({ POLSKA: "polska", WOJEWODZTWO: "wojewodztwo", PODREGION: "podregion", POWIAT: "powiat", GMINA: "gmina", MIASTO_NA_PRAWACH_POWIATU: "powiat" }[type] ?? String(type).toLocaleLowerCase("pl-PL"));
 
 export function readBurSnapshot(db) {
   const stored = db.prepare("SELECT state_json FROM workspace_state WHERE id = 1").get();
@@ -280,7 +190,7 @@ export function readBurSnapshot(db) {
   return { state, projectOperators, recruitmentOperators };
 }
 
-export function buildBurSheets(snapshot, geographySource) {
+export function buildBurSheets(snapshot) {
   const { state } = snapshot;
   const objects = state.objects ?? [];
   const byId = new Map(objects.map((object) => [String(object.id), object]));
@@ -288,7 +198,7 @@ export function buildBurSheets(snapshot, geographySource) {
   const projects = objects.filter((object) => object.type === "project");
   const recruitments = objects.filter((object) => object.type === "recruitment");
   const geographies = state.geographies ?? [];
-  const catalog = catalogFrom(geographySource);
+  const geoByRow = new Map(geographies.map((row) => [row, catalogEntry(row)]));
 
   const relations = [...(snapshot.projectOperators ?? [])];
   const recruitmentRelations = [...(snapshot.recruitmentOperators ?? [])];
@@ -485,9 +395,13 @@ export function buildBurSheets(snapshot, geographySource) {
     const small = fundingFor(state, object.id, "SMALL");
     const medium = fundingFor(state, object.id, "MEDIUM");
     const b2c = fundingFor(state, object.id, "B2C");
-    const included = (geosByObject.get(String(object.id)) ?? []).filter((geo) => geo.role !== "WYKLUCZA").map((geo) => geoMeta(String(geo.type), String(geo.value), catalog));
-    const wojs = [...new Set(included.map((meta) => meta.woj).filter(Boolean).map(titleCase))];
-    const powiats = [...new Set(included.map((meta) => meta.powiat).filter(Boolean).map(titleCase))];
+    const included = (geosByObject.get(String(object.id)) ?? [])
+      .filter((geo) => geo.role !== "WYKLUCZA").map((geo) => geoByRow.get(geo));
+    const wojs = [...new Set(included.map((entry) => entry.voivodeship).filter(Boolean).map(titleCase))];
+    const powiats = [...new Set(included.flatMap((entry) => {
+      if (!entry.county) return [];
+      return [entry.countyType === "POWIAT" ? titleCase(entry.county) : `m. ${entry.county}`];
+    }))];
     const planned = values.status === "PLANOWANY";
     const start = planned
       ? (values.planned_start_low_date ?? values.planned_start_date)
@@ -694,16 +608,25 @@ export function buildBurSheets(snapshot, geographySource) {
   );
 
   const dictionary = new Map();
-  const ensureGeo = (type, value) => {
-    const signature = `${type}:${value}`;
-    if (dictionary.has(signature)) return dictionary.get(signature).geo_id;
-    const meta = geoMeta(type, value, catalog);
-    const parent = meta.parentType && meta.parentValue ? ensureGeo(meta.parentType, meta.parentValue) : null;
-    const record = { geo_id: geoId(type, value), parent_geo_id: parent, poziom: String(meta.level), geo_typ: geoType(type), nazwa: meta.name, canonical_geo_id: geoId(type, value) };
-    dictionary.set(signature, record);
-    return record.geo_id;
+  const ensureGeo = (entry) => {
+    const key = geographyKey(entry);
+    if (dictionary.has(key)) return dictionary.get(key).geo_id;
+    const { type, name, terytCode, nutsCode } = entry;
+    const code = terytCode ?? nutsCode;
+    const parent = parentEntry(entry);
+    const id = ["GEO", geoPrefix[type], code].filter(Boolean).join("_");
+    dictionary.set(key, {
+      geo_id: id,
+      parent_geo_id: parent ? ensureGeo(parent) : null,
+      poziom: String(geoLevel[type]),
+      geo_typ: geoType[type],
+      nazwa: name,
+      canonical_geo_id: id,
+      teryt_code: terytCode,
+      nuts_code: nutsCode ?? null,
+    });
+    return id;
   };
-  for (const geo of geographies) ensureGeo(String(geo.type), String(geo.value));
 
   const projectIds = new Set(projects.map((object) => String(object.id)));
   const recruitmentIds = new Set(recruitments.map((object) => String(object.id)));
@@ -712,8 +635,8 @@ export function buildBurSheets(snapshot, geographySource) {
   let gp = 0;
   let gn = 0;
   for (const geo of geographies) {
-    const mapped = ensureGeo(String(geo.type), String(geo.value));
-    if (projectIds.has(String(geo.objectId)) && geo.role !== "WYKLUCZA") {
+    const mapped = ensureGeo(geoByRow.get(geo));
+    if (projectIds.has(String(geo.objectId))) {
       gp += 1;
       projectGeoRows.push(
         row(SHEET_HEADERS.Geografia_Projekty, {
@@ -724,6 +647,7 @@ export function buildBurSheets(snapshot, geographySource) {
             ? keyOf(byId.get(String(geo.operatorId)))
             : null,
           geo_id: mapped,
+          typ: geo.role === "WYKLUCZA" ? "exclude" : "include",
         }),
       );
     }
@@ -757,6 +681,6 @@ export function buildBurSheets(snapshot, geographySource) {
   ];
 }
 
-export function buildBurExcelWorkbook(db, geographySourcePath) {
-  return buildXlsxWorkbook(buildBurSheets(readBurSnapshot(db), readFileSync(geographySourcePath, "utf8")));
+export function buildBurExcelWorkbook(db) {
+  return buildXlsxWorkbook(buildBurSheets(readBurSnapshot(db)));
 }

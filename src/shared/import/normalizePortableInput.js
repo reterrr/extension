@@ -1,3 +1,4 @@
+import { convertStoredGeographies } from "../domain/geographyCatalog.js";
 import { createPortableExport } from "../export/portableExport.js";
 
 const stable = (value) => {
@@ -11,7 +12,7 @@ const stable = (value) => {
   return value;
 };
 
-/** Read old exports, but always write the portable v1 shape. */
+/** Read old exports and normalize their geography before serializing portable JSON. */
 export function normalizePortableInput(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return input;
   // Former full-workspace JSON backups: import business data, never executable rules.
@@ -21,7 +22,7 @@ export function normalizePortableInput(input) {
     Array.isArray(input.rules) &&
     Array.isArray(input.objects)
   )
-    return createPortableExport({ state: input });
+    return createPortableExport({ state: convertStoredGeographies(input) });
   if (input.format !== "burbot-ai-view") return input;
   if (input.version !== 1 || !Array.isArray(input.objects))
     throw new Error("Nieobsługiwana wersja eksportu burbot-ai-view.");
@@ -120,7 +121,10 @@ export function normalizePortableInput(input) {
         importKey: row.key,
         type: row.type,
         role: row.role,
-        value: row.value,
+        ...(Object.hasOwn(row, "value") ? { value: row.value } : {
+          name: row.name, terytCode: row.terytCode,
+          ...(row.nutsCode === undefined ? {} : { nutsCode: row.nutsCode }),
+        }),
         ...(row.operator
           ? { operatorId: reference(row.operator, "operator") }
           : {}),
@@ -149,5 +153,5 @@ export function normalizePortableInput(input) {
         objectId: id,
       });
   }
-  return createPortableExport({ state });
+  return createPortableExport({ state: convertStoredGeographies(state) });
 }

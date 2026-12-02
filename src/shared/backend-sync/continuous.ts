@@ -4,7 +4,9 @@ import {
   submitCommit,
   SyncError,
 } from "./client";
-import { entityFor, fieldFor, identityKey, same } from "./records";
+import {
+  entityFor, fieldFor, geographySchemaChanged, identityKey, same, usesLegacyGeographyValue,
+} from "./records";
 import { wireValue } from "./resolve";
 import type {
   CommitRequest,
@@ -259,6 +261,8 @@ async function processJob(
   try {
     signal.throwIfAborted();
     let { request, anchors } = intent;
+    if (usesLegacyGeographyValue([intent]) || usesLegacyGeographyValue(request?.changes ?? []))
+      return await finish({ status: "CONFLICT", result: geographySchemaChanged });
     if (!request) {
       if (job.missing) {
         const { blocked, ...result } = job.missing;

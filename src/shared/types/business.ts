@@ -1,20 +1,4 @@
-import type {
-  Gmina,
-  MiastoNaPrawachPowiatu,
-  Podregion,
-  Polska,
-  Powiat,
-  Wojewodztwo,
-} from "./geography";
-
-export {
-  Gmina,
-  MiastoNaPrawachPowiatu,
-  Podregion,
-  Polska,
-  Powiat,
-  Wojewodztwo,
-} from "./geography";
+import type { GeographyIdentity, GeographyRole } from "./geography";
 
 // ============================================================
 // ENUMY
@@ -43,20 +27,6 @@ export enum StatusNaboru {
 export enum TypOperatora {
   GLOWNY = "GLOWNY",
   DODATKOWY = "DODATKOWY",
-}
-
-export enum TypGeografii {
-  POLSKA = "POLSKA",
-  WOJEWODZTWO = "WOJEWODZTWO",
-  PODREGION = "PODREGION",
-  POWIAT = "POWIAT",
-  GMINA = "GMINA",
-  MIASTO_NA_PRAWACH_POWIATU = "MIASTO_NA_PRAWACH_POWIATU",
-}
-
-export enum RolaGeografii {
-  OBEJMUJE = "OBEJMUJE",
-  WYKLUCZA = "WYKLUCZA",
 }
 
 // ============================================================
@@ -161,25 +131,8 @@ export interface Nabor {
 // FRONT - GEOGRAFIA
 // ============================================================
 
-export type WartoscGeografii =
-  | Polska
-  | Wojewodztwo
-  | Podregion
-  | Powiat
-  | Gmina
-  | MiastoNaPrawachPowiatu;
-
-export interface GeografiaProjektu {
-  typ: TypGeografii;
-  rola: RolaGeografii;
-  wartosc: WartoscGeografii;
-}
-
-export interface GeografiaNaboru {
-  typ: TypGeografii;
-  rola: RolaGeografii;
-  wartosc: WartoscGeografii;
-}
+export type GeografiaProjektu = GeographyIdentity & { role: GeographyRole };
+export type GeografiaNaboru = GeografiaProjektu;
 
 // ============================================================
 // SQLITE ROW TYPES
@@ -247,40 +200,11 @@ export interface GrupaGeografiiRow {
   id: bigint;
 }
 
-export interface GeografiaRow {
+export type GeografiaRow = GeographyIdentity & {
   id: bigint;
   grupaGeografiiId: bigint;
-  typ: TypGeografii;
-  rola: RolaGeografii;
+  role: GeographyRole;
   obiektGeografiiId: bigint;
-}
+};
 
-export interface PolskaRow {
-  id: bigint;
-  wartosc: Polska;
-}
-
-export interface WojewodztwoRow {
-  id: bigint;
-  wartosc: Wojewodztwo;
-}
-
-export interface PodregionRow {
-  id: bigint;
-  wartosc: Podregion;
-}
-
-export interface PowiatRow {
-  id: bigint;
-  wartosc: Powiat;
-}
-
-export interface GminaRow {
-  id: bigint;
-  wartosc: Gmina;
-}
-
-export interface MiastoNaPrawachPowiatuRow {
-  id: bigint;
-  wartosc: MiastoNaPrawachPowiatu;
-}
+export type GeographyObjectRow = GeographyIdentity & { id: bigint };

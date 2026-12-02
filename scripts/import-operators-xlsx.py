@@ -241,7 +241,7 @@ def put_state(base_url: str, state: dict[str, Any]) -> None:
         base_url.rstrip("/") + "/state",
         data=payload,
         method="PUT",
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "If-Match": f'"{state["revision"] - 1}"'},
     )
     try:
         with urllib.request.urlopen(request) as response:

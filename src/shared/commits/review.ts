@@ -142,7 +142,7 @@ function rowLabel(key: string, row: Row, index: ReviewStateIndex): string {
       .filter(Boolean)
       .join(" · ");
   if (key === "geographies")
-    return [row.role, row.value || row.name || row.terytCode]
+    return [row.role, row.name, row.terytCode ?? row.nutsCode]
       .filter(Boolean)
       .join(" · ");
   if (key === "operatorAssignments")

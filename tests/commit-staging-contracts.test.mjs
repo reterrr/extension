@@ -70,14 +70,16 @@ test("applyStagedObjects commits only selected View objects", () => {
     objectId: "project-a",
     type: "WOJEWODZTWO",
     role: "OBEJMUJE",
-    value: "małopolskie",
+    name: "małopolskie",
+    terytCode: "12",
   });
   working.geographies.push({
     id: "geo-b",
     objectId: "project-b",
     type: "WOJEWODZTWO",
     role: "OBEJMUJE",
-    value: "śląskie",
+    name: "śląskie",
+    terytCode: "24",
   });
 
   const draft = {

@@ -67,7 +67,7 @@ const getState = async (service) =>
 const putState = async (service, state) =>
   fetch(`${service.url}/state`, {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "If-Match": `"${state.revision - 1}"` },
     body: JSON.stringify(state),
   });
 
@@ -141,7 +141,7 @@ test("existing v13 SQLite migrates atomically, survives service restart, and ret
     migrated.rules[0].selectorTree.versions[0],
   );
   const info = await (await fetch(`${service.url}/info`)).json();
-  assert.equal(info.schemaVersion, 17);
+  assert.equal(info.schemaVersion, 18);
   await service.stop();
   service = await startService(path);
   assert.deepEqual(await getState(service), migrated);
@@ -199,6 +199,7 @@ test("existing v13 SQLite migrates atomically, survives service restart, and ret
   );
 
   const invalid = structuredClone(committed);
+  invalid.revision++;
   invalid.rules[0].selectorTree.versions[1].recipes[0].parts[0].locators[0].selector =
     "#silently-changed";
   invalid.objects[0].values.name = "Must roll back";

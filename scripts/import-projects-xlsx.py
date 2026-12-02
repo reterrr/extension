@@ -40,6 +40,8 @@ GEO_DICT_HEADERS = [
     "canonical_geo_id",
 ]
 GEO_PROJECT_HEADERS = ["geo_projekt_id", "projekt_id", "geo_id"]
+GEOGRAPHY_CATALOG = Path(__file__).resolve().parents[1] / "src/shared/data/geography-catalog.json"
+GEOGRAPHY_ROLES = {"include": "OBEJMUJE", "exclude": "WYKLUCZA"}
 
 # Historical/legacy administrative names that appear in source workbooks but
 # have a newer canonical name in Burbot's geography catalog.
@@ -276,78 +278,45 @@ def canonical_powiat_name(wojewodztwo: str, powiat: str) -> str:
     return POWIAT_NAME_ALIASES.get((woj, name), name)
 
 
-def parse_enum(source: str, enum_name: str) -> dict[str, str]:
-    match = re.search(
-        rf"export\s+enum\s+{re.escape(enum_name)}\s*\{{(.*?)\n\}}",
-        source,
-        flags=re.S,
-    )
-    if not match:
-        raise ValueError(f"Could not parse enum {enum_name} from geography.ts.")
-    entries: dict[str, str] = {}
-    entry_pattern = re.compile(r'\s*([A-Z0-9_]+)\s*=\s*"([^"]+)"\s*,?\s*')
-    for line in match.group(1).splitlines():
-        entry = entry_pattern.fullmatch(line)
-        if entry:
-            entries[entry.group(1)] = entry.group(2)
-    if not entries:
-        raise ValueError(f"Enum {enum_name} is empty.")
-    return entries
-
 class GeographyCatalog:
     def __init__(self, source_path: Path):
-        if not source_path.is_file():
-            raise ValueError(f"Missing Burbot geography catalog: {source_path}")
-        source = source_path.read_text(encoding="utf-8")
-        self.values: dict[str, set[str]] = {}
-        for enum_name, type_name in [
-            ("Wojewodztwo", "WOJEWODZTWO"),
-            ("Podregion", "PODREGION"),
-            ("Powiat", "POWIAT"),
-            ("Gmina", "GMINA"),
-            ("MiastoNaPrawachPowiatu", "MIASTO_NA_PRAWACH_POWIATU"),
-        ]:
-            parsed = parse_enum(source, enum_name)
-            self.values[type_name] = set(parsed.values())
-            if enum_name == "Gmina":
-                self.gmina_by_key = parsed
+        source = json.loads(source_path.read_text(encoding="utf-8"))
+        if source.get("version") != 1:
+            raise ValueError(f"Unknown geography catalog version: {source_path}.")
+        self.units = {
+            type_name: {code: (name, code[:2]) for code, name in records}
+            for type_name, records in source["units"].items() if type_name != "PODREGION"
+        }
+        self.units["PODREGION"] = {
+            code: (name, region_woj)
+            for code, name, _region, region_woj in source["units"]["PODREGION"]
+        }
+        self.units["POLSKA"] = {"": ("Polska", "")}
 
-    def validate(self, type_name: str, value: str, label: str) -> tuple[str, str]:
-        if value not in self.values.get(type_name, set()):
-            raise ValueError(
-                f"{label}: geography {type_name} value {value!r} is not present in Burbot geography catalog."
-            )
-        return type_name, value
-
-    def gmina_value(self, woj: str, powiat: str, name: str, label: str) -> str:
-        city = name.casefold().startswith("m.")
-        locality = strip_locality_prefix(name)
-        powiat_name = canonical_powiat_name(woj, powiat)
-        prefix = (
-            f"{normalize_key(woj)}_{normalize_key(powiat_name)}_{normalize_key(locality)}_"
-        )
-        candidates = [
-            (key, value)
-            for key, value in self.gmina_by_key.items()
-            if key.startswith(prefix)
+    def resolve(self, type_name: str, name: str, label: str, *, code: str = "",
+                woj: str = "", county_code: str = "", municipality_kind: str = "") -> dict[str, Any]:
+        matches = [
+            (identity, official_name)
+            for identity, (official_name, woj_code) in self.units[type_name].items()
+            if (not code or identity == code)
+            and normalize_key(official_name) == normalize_key(name)
+            and (not woj or normalize_key(self.units["WOJEWODZTWO"].get(woj_code, ("", ""))[0]) == normalize_key(woj))
+            and (not county_code or identity.startswith(county_code))
+            and (not municipality_kind or identity.endswith(municipality_kind))
         ]
-        if city:
-            candidates = [(key, value) for key, value in candidates if key.endswith("_MIEJSKA")]
-        else:
-            non_city = [
-                (key, value)
-                for key, value in candidates
-                if not key.endswith("_MIEJSKA")
-            ]
-            if non_city:
-                candidates = non_city
-
-        if len(candidates) != 1:
-            rendered = ", ".join(key for key, _ in candidates) or "none"
+        if len(matches) != 1:
+            rendered = ", ".join(candidate for candidate, _ in matches) or "none"
             raise ValueError(
-                f"{label}: could not resolve gmina {name!r} in {powiat!r}, {woj!r}; candidates: {rendered}."
+                f"{label}: could not uniquely resolve {type_name} {name!r} in {woj!r}; "
+                f"code: {code or 'unspecified'}, candidates: {rendered}."
             )
-        return candidates[0][1]
+        identity, official_name = matches[0]
+        return {
+            "type": type_name,
+            "name": official_name,
+            "terytCode": None if type_name in {"POLSKA", "PODREGION"} else identity,
+            **({"nutsCode": identity} if type_name == "PODREGION" else {}),
+        }
 
 
 def ancestors(geo: dict[str, str], geo_by_id: dict[str, dict[str, str]]) -> list[dict[str, str]]:
@@ -371,43 +340,55 @@ def canonical_geography(
     geo: dict[str, str],
     geo_by_id: dict[str, dict[str, str]],
     catalog: GeographyCatalog,
-) -> tuple[str, str]:
+) -> dict[str, Any]:
     lineage = [geo, *ancestors(geo, geo_by_id)]
-    woj = next((row for row in lineage if row["geo_typ"] == "wojewodztwo"), None)
-    if not woj:
-        raise ValueError(f"{geo['geo_id']}: geography has no wojewodztwo ancestor.")
-    woj_name = woj["nazwa"].strip().casefold()
-    type_name = geo["geo_typ"].strip().casefold()
+    woj = next((row["nazwa"] for row in lineage if row["geo_typ"] == "wojewodztwo"), "")
+    kind = geo["geo_typ"].strip().casefold()
     name = geo["nazwa"].strip()
+    label = geo["geo_id"]
+    teryt_code = geo.get("teryt_code", "")
+    nuts_code = geo.get("nuts_code", "")
+    city_marked = name.casefold().startswith(("m. ", "m.st. ", "miasto "))
 
-    if type_name == "wojewodztwo":
-        return catalog.validate("WOJEWODZTWO", woj_name, geo["geo_id"])
+    if (teryt_code and kind in {"polska", "podregion"}) or (nuts_code and kind != "podregion"):
+        raise ValueError(f"{label}: identifier system disagrees with geography type.")
+    if kind == "polska":
+        return catalog.resolve("POLSKA", name, label)
+    if kind == "wojewodztwo":
+        return catalog.resolve("WOJEWODZTWO", name, label, code=teryt_code)
+    if kind == "podregion":
+        return catalog.resolve("PODREGION", name, label, code=nuts_code, woj=woj)
+    if kind in {"powiat", "miasto"}:
+        if not (woj or teryt_code):
+            raise ValueError(f"{label}: county needs a TERC code or a voivodeship parent.")
+        if kind == "miasto" or city_marked:
+            return catalog.resolve("MIASTO_NA_PRAWACH_POWIATU", strip_city_prefix(name),
+                                   label, code=teryt_code, woj=woj)
+        return catalog.resolve("POWIAT", canonical_powiat_name(woj, name),
+                               label, code=teryt_code, woj=woj)
+    if kind == "gmina":
+        county = next((row for row in lineage[1:] if row["geo_typ"] in {"powiat", "miasto"}), None)
+        county_code = ""
+        if county:
+            county_code = canonical_geography(county, geo_by_id, catalog)["terytCode"]
+        if not (county_code or teryt_code):
+            raise ValueError(f"{label}: municipality needs a TERC code or a county parent.")
+        return catalog.resolve(
+            "GMINA", strip_locality_prefix(name), label, code=teryt_code, woj=woj,
+            county_code=county_code, municipality_kind="1" if city_marked else "",
+        )
+    raise ValueError(f"{label}: unsupported geography type {kind!r}.")
 
-    if type_name == "podregion":
-        return catalog.validate("PODREGION", name.casefold(), geo["geo_id"])
 
-    if type_name == "powiat":
-        if name.casefold().startswith(("m. ", "m.st. ", "miasto ")):
-            city = strip_city_prefix(name)
-            value = f"{woj_name}|miasto|{city}"
-            return catalog.validate("MIASTO_NA_PRAWACH_POWIATU", value, geo["geo_id"])
-        powiat_name = canonical_powiat_name(woj["nazwa"], name)
-        value = f"{woj_name}|powiat|{powiat_name}"
-        return catalog.validate("POWIAT", value, geo["geo_id"])
+def geography_identity(row: dict[str, Any]) -> tuple[str, str | None]:
+    return row["type"], row["terytCode"] or row.get("nutsCode")
 
-    if type_name == "miasto":
-        city = strip_city_prefix(name)
-        value = f"{woj_name}|miasto|{city}"
-        return catalog.validate("MIASTO_NA_PRAWACH_POWIATU", value, geo["geo_id"])
 
-    if type_name == "gmina":
-        powiat = next((row for row in lineage if row["geo_typ"] == "powiat"), None)
-        if not powiat:
-            raise ValueError(f"{geo['geo_id']}: gmina has no powiat ancestor.")
-        value = catalog.gmina_value(woj["nazwa"], powiat["nazwa"], name, geo["geo_id"])
-        return catalog.validate("GMINA", value, geo["geo_id"])
-
-    raise ValueError(f"{geo['geo_id']}: unsupported geography type {geo['geo_typ']!r}.")
+def geography_role(row: dict[str, str]) -> str:
+    role = row.get("typ", "").casefold() or "include"
+    if role not in GEOGRAPHY_ROLES:
+        raise ValueError(f"Unsupported geography role {role!r}.")
+    return GEOGRAPHY_ROLES[role]
 
 
 def empty_state() -> dict[str, Any]:
@@ -438,7 +419,7 @@ def get_state(base_url: str) -> dict[str, Any]:
         raise RuntimeError(f"DB service GET /state failed: HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(
-            f"Cannot reach Burbot DB service at {base_url}. Start it with \`npm run db\`."
+            f"Cannot reach Burbot DB service at {base_url}. Start it with `npm run db`."
         ) from exc
     if (
         state.get("version") != 1
@@ -455,7 +436,7 @@ def put_state(base_url: str, state: dict[str, Any]) -> None:
         base_url.rstrip("/") + "/state",
         data=payload,
         method="PUT",
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "If-Match": f'"{state["revision"] - 1}"'},
     )
     try:
         with urllib.request.urlopen(request) as response:
@@ -496,7 +477,7 @@ def validate_input(
     geo_dict: list[dict[str, str]],
     geo_projects: list[dict[str, str]],
     catalog: GeographyCatalog,
-) -> dict[str, tuple[str, str]]:
+) -> dict[str, dict[str, Any]]:
     project_ids = [row["projekt_id"] for row in projects]
     if any(not value for value in project_ids):
         raise ValueError("Every project must have projekt_id.")
@@ -518,7 +499,7 @@ def validate_input(
     }
     linked_projects: set[str] = set()
     used_geo_ids: set[str] = set()
-    pairs: set[tuple[str, str, str]] = set()
+    pairs = set()
     for row in geo_projects:
         project_id = row["projekt_id"]
         geo_id = row["geo_id"]
@@ -530,7 +511,7 @@ def validate_input(
             row.get("operator_id", "").strip()
             or project_main_operator.get(project_id, "")
         )
-        pair = (project_id, operator_id, geo_id)
+        pair = (project_id, operator_id, geo_id, geography_role(row))
         if pair in pairs:
             raise ValueError(
                 "Duplicate project/operator/geography assignment: "
@@ -550,6 +531,10 @@ def validate_input(
         geo_id: canonical_geography(geo_by_id[geo_id], geo_by_id, catalog)
         for geo_id in used_geo_ids
     }
+    canonical_pairs = {(project, operator, geography_identity(canonical[geo_id]), role)
+                       for project, operator, geo_id, role in pairs}
+    if len(canonical_pairs) != len(pairs):
+        raise ValueError("Multiple Workbook geography rows refer to the same official project/operator/role condition.")
     return canonical
 
 
@@ -557,7 +542,7 @@ def merge_projects(
     state: dict[str, Any],
     projects: list[dict[str, str]],
     geo_projects: list[dict[str, str]],
-    canonical_geo: dict[str, tuple[str, str]],
+    canonical_geo: dict[str, dict[str, Any]],
     source_name: str,
 ) -> dict[str, int]:
     objects = state.setdefault("objects", [])
@@ -736,7 +721,6 @@ def merge_projects(
 
     for row in geo_projects:
         project = project_objects[row["projekt_id"]]
-        geo_type, geo_value = canonical_geo[row["geo_id"]]
         geography_operator_id = geography_operator_ids[row["geo_projekt_id"]]
         project_main_operator_id = operator_ids[row["projekt_id"]]
 
@@ -768,9 +752,8 @@ def merge_projects(
                 "id": row["geo_projekt_id"],
                 "objectId": str(project["id"]),
                 "operatorId": geography_operator_id,
-                "type": geo_type,
-                "role": "OBEJMUJE",
-                "value": geo_value,
+                **canonical_geo[row["geo_id"]],
+                "role": geography_role(row),
             }
         )
 
@@ -798,8 +781,8 @@ def main() -> int:
     parser.add_argument(
         "--geography-source",
         type=Path,
-        default=Path("src/shared/types/geography.ts"),
-        help="Path to Burbot geography.ts catalog.",
+        default=GEOGRAPHY_CATALOG,
+        help="Path to the generated TERC and NUTS geography catalog.",
     )
     parser.add_argument(
         "--dry-run",
@@ -816,7 +799,8 @@ def main() -> int:
     canonical_geo = validate_input(projects, geo_dict, geo_projects, catalog)
 
     geography_type_counts: dict[str, int] = {}
-    for geo_type, _ in canonical_geo.values():
+    for entry in canonical_geo.values():
+        geo_type = entry["type"]
         geography_type_counts[geo_type] = geography_type_counts.get(geo_type, 0) + 1
 
     print(f"Validated {len(projects)} projects from {args.xlsx.name}.")

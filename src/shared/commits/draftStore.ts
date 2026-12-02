@@ -51,7 +51,17 @@ export async function readActiveDraft(): Promise<DraftCommit | null> {
       draft = { ...rest, baseState };
     }
     await done;
-    return draft ? normalizeDraftWorkingRevision(draft) : null;
+    if (!draft) return null;
+    // Convert display and export data while keeping the original committed
+    // revision. A pre-migration draft still fails the commit revision check.
+    if ([draft.baseState, draft.workingState].some((state) =>
+      state.geographies?.some((row) => Object.hasOwn(row, "value")),
+    )) {
+      const { convertStoredGeographies } = await import("../domain/geographyCatalog.js");
+      draft.baseState = convertStoredGeographies(draft.baseState);
+      draft.workingState = convertStoredGeographies(draft.workingState);
+    }
+    return normalizeDraftWorkingRevision(draft);
   } finally {
     database.close();
   }

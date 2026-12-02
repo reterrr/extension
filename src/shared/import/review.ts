@@ -1,3 +1,4 @@
+import { geographyFields } from "../domain/geography.js";
 import { isSourceFileType } from "../types/source";
 import { importDocumentIntoState } from "./format";
 import { normalizePortableInput } from "./normalizePortableInput.js";
@@ -1396,9 +1397,8 @@ export function buildImportApprovalPlan(
         : undefined;
       return {
       key: String(row.importKey ?? row.id),
-      type: String(row.type),
-      role: String(row.role),
-      value: String(row.value),
+      ...geographyFields(row),
+      role: row.role,
       ...(operator?.importKey ? { operator: { $ref: operator.importKey } } : {}),
       ...(portableTargetEvidence(
         session.previewState,

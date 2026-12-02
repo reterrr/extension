@@ -68,7 +68,7 @@ class ImportProjectsContracts(unittest.TestCase):
                     "geo_id": "GEO_1",
                 }
             ],
-            {"GEO_1": ("WOJEWODZTWO", "podkarpackie")},
+            {"GEO_1": {"type": "WOJEWODZTWO", "name": "podkarpackie", "terytCode": "18"}},
             "fixture.xlsx",
         )
 
@@ -103,10 +103,6 @@ class ImportProjectsContracts(unittest.TestCase):
         )
 
     def test_same_geography_is_allowed_for_different_project_operators(self):
-        class Catalog:
-            def validate(self, type_name, value, label):
-                return type_name, value
-
         canonical = importer.validate_input(
             [self.project_row()],
             [
@@ -133,10 +129,26 @@ class ImportProjectsContracts(unittest.TestCase):
                     "geo_id": "GEO_1",
                 },
             ],
-            Catalog(),
+            importer.GeographyCatalog(importer.GEOGRAPHY_CATALOG),
         )
 
-        self.assertEqual(canonical["GEO_1"], ("WOJEWODZTWO", "śląskie"))
+        self.assertEqual(canonical["GEO_1"], {"type": "WOJEWODZTWO", "name": "śląskie", "terytCode": "24"})
+
+    def test_workbook_geography_uses_text_codes_to_disambiguate(self):
+        catalog = importer.GeographyCatalog(importer.GEOGRAPHY_CATALOG)
+        dictionary = {
+            "woj": {"geo_id": "woj", "geo_typ": "wojewodztwo", "nazwa": "dolnośląskie", "teryt_code": "02"},
+            "pow": {"geo_id": "pow", "geo_typ": "powiat", "nazwa": "bolesławiecki", "teryt_code": "0201", "parent_geo_id": "woj"},
+        }
+        gmina = {"geo_id": "gmina", "geo_typ": "gmina", "nazwa": "Bolesławiec", "parent_geo_id": "pow"}
+        with self.assertRaisesRegex(ValueError, "candidates: 0201011, 0201022"):
+            importer.canonical_geography(gmina, dictionary, catalog)
+        for code in ("0201011", "0201022"):
+            gmina["teryt_code"] = code
+            self.assertEqual(importer.canonical_geography(gmina, dictionary, catalog)["terytCode"], code)
+        gmina["teryt_code"] = "1018013"
+        with self.assertRaisesRegex(ValueError, "could not uniquely resolve"):
+            importer.canonical_geography(gmina, dictionary, catalog)
 
     def test_exported_project_geography_can_name_additional_operator(self):
         state = self.state()
@@ -151,7 +163,7 @@ class ImportProjectsContracts(unittest.TestCase):
                     "geo_id": "GEO_1",
                 }
             ],
-            {"GEO_1": ("WOJEWODZTWO", "śląskie")},
+            {"GEO_1": {"type": "WOJEWODZTWO", "name": "śląskie", "terytCode": "24"}},
             "fixture.xlsx",
         )
 

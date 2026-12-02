@@ -85,7 +85,8 @@ function baseState() {
         operatorId: "OP_1",
         type: "WOJEWODZTWO",
         role: "OBEJMUJE",
-        value: "śląskie",
+        name: "śląskie",
+        terytCode: "24",
       },
       {
         id: "G_2",
@@ -93,7 +94,8 @@ function baseState() {
         operatorId: "OP_1",
         type: "POWIAT",
         role: "OBEJMUJE",
-        value: "śląskie|powiat|katowicki",
+        name: "będziński",
+        terytCode: "2401",
       },
     ],
     financingRules: [
@@ -151,8 +153,9 @@ test("geography inheritance requires an assigned operator and creates independen
   const recruitmentGeo = state.geographies.find(
     (row) => row.copiedFromGeographyId === "G_1",
   );
-  projectGeo.value = "mazowieckie";
-  assert.equal(recruitmentGeo.value, "śląskie");
+  Object.assign(projectGeo, { name: "mazowieckie", terytCode: "14" });
+  assert.equal(recruitmentGeo.name, "śląskie");
+  assert.equal(recruitmentGeo.terytCode, "24");
 
   state.geographies = state.geographies.filter((row) => row.id !== "G_2");
   assert.ok(
@@ -193,7 +196,8 @@ test("geography inheritance uses only the selected operator's project geography"
     operatorId: "OP_2",
     type: "WOJEWODZTWO",
     role: "OBEJMUJE",
-    value: "mazowieckie",
+    name: "mazowieckie",
+    terytCode: "14",
   });
 
   const recruitment = state.objects.find((object) => object.id === "NAB_1");
@@ -279,7 +283,8 @@ test("re-inheriting geography copies only newly added project geography", () => 
     operatorId: "OP_1",
     type: "GMINA",
     role: "WYKLUCZA",
-    value: "2469011",
+    name: "Katowice",
+    terytCode: "2469011",
   });
 
   const recruitment = state.objects.find((object) => object.id === "NAB_1");

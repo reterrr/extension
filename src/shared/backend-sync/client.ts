@@ -4,6 +4,7 @@ import type {
   LegacyStorageState,
   LegacyStoredRule,
 } from "../types/legacy-storage";
+import { geographySchemaChanged, usesLegacyGeographyValue } from "./records";
 import { makeCommitPreview, resolveBusinessField } from "./resolve";
 import type {
   ApprovedSource,
@@ -355,6 +356,8 @@ async function sendQueue(settings: SyncSettings) {
     let status = "SYNCED";
     let result: OperationResult;
     try {
+      if (usesLegacyGeographyValue(op.request.changes))
+        throw new SyncError(409, geographySchemaChanged);
       result = await submitCommit(settings, op.request);
     } catch (error) {
       if (error instanceof SyncError) {

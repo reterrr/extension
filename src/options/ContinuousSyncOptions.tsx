@@ -5,12 +5,14 @@ import {
   readContinuousSummary,
   requestSyncAction,
 } from "../shared/backend-sync/client";
+import { geographySchemaChanged } from "../shared/backend-sync/records";
 import type {
   ContinuousSummary,
   SyncSettings,
 } from "../shared/backend-sync/types";
 
 const messages: Record<string, string> = {
+  [geographySchemaChanged.code]: geographySchemaChanged.message,
   BACKEND_UNAVAILABLE: "Backend unavailable. The operation will retry.",
   SCHEMA_REVISION_CHANGED:
     "The backend schema changed. Refresh the schema and review the values.",

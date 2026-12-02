@@ -413,7 +413,8 @@
           "key": "recruitment-op1-lubuskie",
           "type": "WOJEWODZTWO",
           "role": "OBEJMUJE",
-          "value": "lubuskie",
+          "name": "lubuskie",
+          "terytCode": "08",
           "operator": {
             "$ref": "operator-1"
           }
@@ -422,7 +423,8 @@
           "key": "recruitment-op2-lubuskie",
           "type": "WOJEWODZTWO",
           "role": "OBEJMUJE",
-          "value": "lubuskie",
+          "name": "lubuskie",
+          "terytCode": "08",
           "operator": {
             "$ref": "operator-2"
           }

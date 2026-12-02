@@ -158,7 +158,8 @@ test("related-only changes are visible in the commit diff", () => {
     objectId: "project-1",
     type: "WOJEWODZTWO",
     role: "OBEJMUJE",
-    value: "podkarpackie",
+    name: "podkarpackie",
+    terytCode: "18",
   });
 
   const draft = {

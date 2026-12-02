@@ -1,3 +1,4 @@
+import type { GeographyIdentity, GeographyRole } from "./geography";
 import type { ExecutableExtractionRule, ExtractionSpec } from "./extraction";
 import type {
   FileClientRequirement,
@@ -99,13 +100,11 @@ export interface LegacyStoredOperatorAssignment {
 }
 
 /** Compatibility shape for geography rows exposed to the current UI. */
-export interface LegacyStoredGeography {
+export type LegacyStoredGeography = GeographyIdentity & {
   id: string;
   objectId: string;
   importKey?: string;
-  type: string;
-  role: string;
-  value: string;
+  role: GeographyRole;
   /**
    * Required for Project and Recruitment geography. Geography is always scoped
    * to one operator assigned to the owning object.
@@ -119,7 +118,7 @@ export interface LegacyStoredGeography {
   copiedFromProjectId?: string;
   copiedFromGeographyId?: string;
   copiedAt?: string;
-}
+};
 
 /**
  * Compatibility shape for an object-level file source.

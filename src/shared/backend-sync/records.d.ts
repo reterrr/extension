@@ -24,3 +24,13 @@ export function fieldFor(
   localKey: string,
 ): FieldDefinition | undefined;
 export function localRecords(state: LegacyStorageState): LocalRecord[];
+export const geographySchemaChanged: Readonly<{
+  code: string;
+  message: string;
+}>;
+export function usesLegacyGeographyValue(
+  changes: readonly {
+    identity: Identity;
+    fields: readonly { localKey?: string; persistentKey?: string | null }[];
+  }[],
+): boolean;

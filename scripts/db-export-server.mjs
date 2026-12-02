@@ -15,7 +15,6 @@ const DATABASE_PATH = resolve(
   ROOT,
   process.env.BURBOT_DB_PATH || "./data/burbot.sqlite",
 );
-const GEOGRAPHY_SOURCE_PATH = resolve(ROOT, "src/shared/types/geography.ts");
 
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
   throw new Error("BURBOT_EXPORT_PORT must be a valid TCP port.");
@@ -81,7 +80,7 @@ const server = createServer((req, res) => {
     }
 
     if (req.method === "GET" && pathname === "/export.xlsx") {
-      const workbook = buildBurExcelWorkbook(db, GEOGRAPHY_SOURCE_PATH);
+      const workbook = buildBurExcelWorkbook(db);
       res.writeHead(200, {
         "Content-Type":
           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

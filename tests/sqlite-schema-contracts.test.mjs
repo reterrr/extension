@@ -34,6 +34,7 @@ test("SQLite schema creates typed business and provenance tables", () => {
     "projects_operators",
     "recruitment_operators",
     "geography_groups",
+    "geography_objects",
     "geographies",
     "extraction_rules",
     "field_evidence",
@@ -153,6 +154,10 @@ test("SQLite schema creates typed business and provenance tables", () => {
     db.prepare("PRAGMA table_info(geographies)").all().map((row) => row.name),
   );
   assert.ok(geographyColumns.has("operator_object_id"));
+  assert.ok(geographyColumns.has("name"));
+  assert.ok(geographyColumns.has("teryt_code"));
+  assert.ok(geographyColumns.has("nuts_code"));
+  assert.ok(!geographyColumns.has("value"));
 
   const recruitmentOperatorColumns = new Set(
     db
@@ -204,7 +209,7 @@ test("SQLite schema creates typed business and provenance tables", () => {
     assert.ok(evidenceColumns.has(column), `missing field_evidence.${column}`);
   }
 
-  assert.equal(db.pragma("user_version", { simple: true }), 17);
+  assert.equal(db.pragma("user_version", { simple: true }), 18);
   db.close();
 });
 

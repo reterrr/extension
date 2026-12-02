@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { entityFor } from "../../src/shared/backend-sync/records.js";
+import { entityFor, geographySchemaChanged } from "../../src/shared/backend-sync/records.js";
 import { approvedChanges } from "./approved-changes.mjs";
 
 const leaseMs = 90_000;
@@ -28,7 +28,9 @@ export function createContinuousSync(
     o.workspace_uuid=? AND o.identity_key IS NOT NULL AND o.sync_status IN (${runnable})
     AND (o.predecessor_id IS NULL OR EXISTS (
       SELECT 1 FROM backend_sync_operations p WHERE p.workspace_uuid=o.workspace_uuid
-      AND p.operation_id=o.predecessor_id AND p.sync_status='SYNCED'
+      AND p.operation_id=o.predecessor_id
+      AND (p.sync_status='SYNCED' OR (p.sync_status='CONFLICT'
+        AND json_extract(p.result_json, '$.code') = '${geographySchemaChanged.code}'))
     ))
   `;
 

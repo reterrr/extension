@@ -2,7 +2,7 @@
 
 Przekaż AI **cały ten plik**, informacje o naborze i załączniki. Dokument opisuje format faktycznie przyjmowany przez rozszerzenie, analizę regulaminu oraz aktualizowanie istniejących danych. **Domyślnym zadaniem jest pełne opracowanie naboru i wszystkich przekazanych dokumentów.** Nie trzeba wypełniać wszystkich możliwych pól: należy ustalić wszystkie dostępne fakty, a następnie przekazać je w odpowiednich polach. Opcjonalność pola w schemacie nie oznacza, że jego analizę wolno pominąć.
 
-Zaktualizowano 30.09.2026 do wspólnego formatu importu i eksportu; kompletne przykłady JSON są sprawdzane testem rzeczywistego importera. Źródłem prawdy są [eksporter](../src/shared/export/portableExport.js), [zgodność starszych eksportów](../src/shared/import/normalizePortableInput.js), [importer](../src/shared/import/format.ts), [schemat runtime](../src/shared/domain/schema.js), [walidacja wartości](../src/shared/domain/core.js), [słownik geografii](../src/shared/types/geography.ts), [metadane plików](../src/shared/fileMetadata.ts), [dopasowanie obiektów](../src/shared/import/review.ts) i [zatwierdzanie importu](../src/shared/import/stageReview.ts). Przy zmianie kodu trzeba ponownie zweryfikować ten prompt. Same DTO z `business.ts`, dawny eksport AI i dawne przykłady nie zastępują kontraktu importera.
+Zaktualizowano 30.09.2026 do wspólnego formatu importu i eksportu; kompletne przykłady JSON są sprawdzane testem rzeczywistego importera. Źródłem prawdy są [eksporter](../src/shared/export/portableExport.js), [zgodność starszych eksportów](../src/shared/import/normalizePortableInput.js), [importer](../src/shared/import/format.ts), [schemat runtime](../src/shared/domain/schema.js), [walidacja wartości](../src/shared/domain/core.js), [słownik geografii](../src/shared/data/geography-catalog.json), [metadane plików](../src/shared/fileMetadata.ts), [dopasowanie obiektów](../src/shared/import/review.ts) i [zatwierdzanie importu](../src/shared/import/stageReview.ts). Przy zmianie kodu trzeba ponownie zweryfikować ten prompt. Same DTO z `business.ts`, dawny eksport AI i dawne przykłady nie zastępują kontraktu importera.
 
 ## 1. Prompt do wykonania przez AI
 
@@ -365,47 +365,30 @@ Operatorzy projektu i naboru są osobnymi przypisaniami. Nie wystarczy podać ic
 | `key` | niepusty tekst, wymagane | Stabilny klucz wiersza geografii. |
 | `type` | enum, wymagane | `POLSKA`, `WOJEWODZTWO`, `PODREGION`, `POWIAT`, `GMINA`, `MIASTO_NA_PRAWACH_POWIATU`. |
 | `role` | enum, wymagane | `OBEJMUJE` albo `WYKLUCZA`. |
-| `value` | tekst, wymagane | Dokładna wartość z katalogu dla danego typu — opis poniżej. |
+| `name` | tekst, wymagane | Urzędowa polska nazwa z katalogu. |
+| `terytCode` | tekst albo `null`, wymagane | Kod TERC z zachowaniem zer wiodących. Dla `POLSKA` i `PODREGION` wpisz `null`. |
+| `nutsCode` | tekst, wymagane dla `PODREGION` | Kod NUTS 3, np. `"PL911"`. |
 | `operator` | reference, zależne od liczby operatorów | Dla projektu i naboru wskazuje jednego z operatorów przypisanych **do tego samego obiektu**. Przy wielu operatorach wymagane. |
 | `evidence` | mapa, opcjonalne | Wyłącznie `value` → tablica cytatów. Nie dodawaj osobnych kluczy `type`, `role` lub `operator` w evidence geografii. Cytat powinien obejmować także kontekst włączenia/wyłączenia. |
 
 Projekt lub nabór z dokładnie jednym przypisanym operatorem pozwala pominąć `geography[].operator` — importer przypisze go automatycznie. W nowych importach podawaj go jawnie. Przy zeru operatorów dodanie geografii się nie powiedzie: najpierw potrzebne jest poprawne przypisanie operatora. Nie przypisuj całego zakresu projektu każdemu operatorowi bez potwierdzenia.
 
-### Dozwolone wartości `value`
+### Nazwy i kody z katalogu
 
-Importer sprawdza **dokładną parę `type` + `value`** w katalogu. Nazwa etykiety UI, klucz enumu TypeScript, dowolny TERYT lub samodzielnie skonstruowany ciąg nie wystarczają.
+Importer sprawdza typ i kod w [katalogu TERC i NUTS 3](../src/shared/data/geography-catalog.json), a następnie porównuje nazwę urzędową. Dla gmin o tej samej nazwie sprawdź województwo, powiat oraz rodzaj gminy. Kody zapisuj jako tekst.
 
-| `type` | Wartość JSON i pełne źródło dopuszczonych wartości |
+| `type` | Przykład |
 | --- | --- |
-| `POLSKA` | Wyłącznie `"Polska"` (duże P). |
-| `WOJEWODZTWO` | Jedna z 16 wartości wypisanych poniżej. |
-| `PODREGION` | Wartość enumu `Podregion`, np. `"katowicki"`, `"rzeszowski"`, `"miasto Warszawa"`; nie `SLASKIE_KATOWICKI`. Pełna lista jest w sekcji `Podregion` w [geography.ts](../src/shared/types/geography.ts). |
-| `POWIAT` | Wartość enumu `Powiat`, np. `"śląskie\|powiat\|będziński"` lub `"mazowieckie\|powiat\|piaseczyński"`. Zachowaj dokładną pisownię i separator `\|` (w JSON zwykły pionowy znak bez backslasha). Pełny zamknięty zbiór: `Powiat` w `geography.ts`. |
-| `GMINA` | Dokładny **tekstowy siedmiocyfrowy kod** z enumu `Gmina`, np. `"0201011"`. Nie liczba, nie sama nazwa i nie kod powiatu. Weryfikuj właściwy rodzaj gminy oraz zera początkowe. Pełny zamknięty zbiór: `Gmina` w `geography.ts`. |
-| `MIASTO_NA_PRAWACH_POWIATU` | Wartość enumu `MiastoNaPrawachPowiatu`, np. `"śląskie\|miasto\|Katowice"`, `"podkarpackie\|miasto\|Rzeszów"`. Nie zastępuj miasta powiatem ziemskim. Pełny zbiór: `MiastoNaPrawachPowiatu` w `geography.ts`. |
+| `POLSKA` | `"name": "Polska", "terytCode": null` |
+| `WOJEWODZTWO` | `"name": "podkarpackie", "terytCode": "18"` |
+| `PODREGION` | `"name": "Miasto Warszawa", "terytCode": null, "nutsCode": "PL911"` |
+| `POWIAT` | `"name": "bolesławiecki", "terytCode": "0201"` |
+| `GMINA` | `"name": "Bolesławiec", "terytCode": "0201011"` dla gminy miejskiej. Gmina wiejska o tej samej nazwie ma kod `"0201022"`. |
+| `MIASTO_NA_PRAWACH_POWIATU` | `"name": "Rzeszów", "terytCode": "1863"` |
 
-Pełne duże słowniki jednostek administracyjnych są utrzymywane w kodzie, a nie odtwarzane z pamięci AI. Przed generowaniem tych wartości odczytaj [dokładny katalog w repozytorium](https://github.com/reterrr/extension/blob/main/src/shared/types/geography.ts) lub wykorzystaj zgodne wartości przekazane przez użytkownika w eksporcie. Jeżeli katalog jest niedostępny, a wartość nieznana, nie zgaduj kodu ani nie rozszerzaj zasięgu do całego województwa; odnotuj brak lub poproś o właściwą jednostkę. Nie istnieją typy `AGLOMERACJA`, `SUBREGION`, `REGION` ani `MIASTO` — nazwę potoczną trzeba rozłożyć na potwierdzone jednostki z katalogu. Nie utożsamiaj automatycznie subregionu programu z podregionem statystycznym.
+Odczytaj katalog przed wygenerowaniem kodów. Jeżeli źródło opisuje jednostkę potoczną lub nazwę bez wystarczającego kontekstu, wskaż brakujące dane do weryfikacji. Cytat w `evidence.value` może zawierać nazwę i kontekst administracyjny. Kod urzędowy pochodzi z katalogu.
 
-Wartości `WOJEWODZTWO`:
-
-```text
-dolnośląskie
-kujawsko-pomorskie
-lubelskie
-lubuskie
-łódzkie
-małopolskie
-mazowieckie
-opolskie
-podkarpackie
-podlaskie
-pomorskie
-śląskie
-świętokrzyskie
-warmińsko-mazurskie
-wielkopolskie
-zachodniopomorskie
-```
+Format przenośny zachowuje `version: 1`. Starszy wiersz z polem `value` importer przelicza jednoznacznie na nazwę i kod. Nowe pliki zapisują pola `name`, `terytCode` i, dla podregionu, `nutsCode`. Klucz `evidence.value` nadal wskazuje dowód dla wybranej jednostki.
 
 Zakres „województwo oprócz X” można zapisać jako wiersz `OBEJMUJE` dla województwa i wiersz `WYKLUCZA` dla X, przy tym samym operatorze. Sam wpis wykluczenia nie określa całego zakresu naboru. Adres zamieszkania, zatrudnienia, siedziby lub oddziału jako warunek kwalifikowalności doprecyzuj w `notes` — model geografii nie ma osobnego pola na ten warunek.
 
@@ -416,10 +399,12 @@ Usługi **nie mają zamkniętego słownika**. Twórz je na poziomie projektu tyl
 `services[]` jest dozwolone wyłącznie dla obiektu `project`:
 
 ```json
-"services": [
-  { "key": "SERVICE_TRAINING", "label": "Szkolenia" },
-  { "key": "SERVICE_ADVISORY", "label": "Doradztwo" }
-]
+{
+  "services": [
+    { "key": "SERVICE_TRAINING", "label": "Szkolenia" },
+    { "key": "SERVICE_ADVISORY", "label": "Doradztwo" }
+  ]
+}
 ```
 
 Każda usługa ma:
@@ -996,7 +981,8 @@ Stan demonstracyjny na 28.09.2026, 13:00. Dwa pliki są załączone do naboru, a
           "operator": { "$ref": "OP_DEMO_A" },
           "type": "WOJEWODZTWO",
           "role": "OBEJMUJE",
-          "value": "podkarpackie",
+          "name": "podkarpackie",
+          "terytCode": "18",
           "evidence": {
             "value": [
               {
@@ -1118,7 +1104,8 @@ Stan demonstracyjny na 28.09.2026, 13:00. Dwa pliki są załączone do naboru, a
           "key": "NAB_DEMO_003_A_RZESZOWSKI",
           "type": "POWIAT",
           "role": "OBEJMUJE",
-          "value": "podkarpackie|powiat|rzeszowski",
+          "name": "rzeszowski",
+          "terytCode": "1816",
           "operator": {
             "$ref": "OP_DEMO_A"
           },
@@ -1129,7 +1116,7 @@ Stan demonstracyjny na 28.09.2026, 13:00. Dwa pliki są załączone do naboru, a
                 "char_start": 410,
                 "char_end": 453,
                 "raw_value": "Operator DEMO A obsługuje powiat rzeszowski",
-                "normalized_value": "podkarpackie|powiat|rzeszowski"
+                "normalized_value": "rzeszowski"
               }
             ]
           }
@@ -1138,7 +1125,8 @@ Stan demonstracyjny na 28.09.2026, 13:00. Dwa pliki są załączone do naboru, a
           "key": "NAB_DEMO_003_B_TARNOBRZEG",
           "type": "MIASTO_NA_PRAWACH_POWIATU",
           "role": "OBEJMUJE",
-          "value": "podkarpackie|miasto|Tarnobrzeg",
+          "name": "Tarnobrzeg",
+          "terytCode": "1864",
           "operator": {
             "$ref": "OP_DEMO_B"
           },
@@ -1149,7 +1137,7 @@ Stan demonstracyjny na 28.09.2026, 13:00. Dwa pliki są załączone do naboru, a
                 "char_start": 457,
                 "char_end": 509,
                 "raw_value": "Operator DEMO B miasto Tarnobrzeg na prawach powiatu",
-                "normalized_value": "podkarpackie|miasto|Tarnobrzeg"
+                "normalized_value": "Tarnobrzeg"
               }
             ]
           }
@@ -2036,7 +2024,7 @@ Wykonaj ją przed wysłaniem; nie dołączaj opisu kontroli do końcowego JSON.
 3. Czy każdy obiekt ma unikalny, stabilny klucz i wymagane `name`/`external_number`? Czy aktualizowany nabór zachowuje istniejący klucz zamiast polegać na nazwie?
 4. Czy każda referencja ma dokładnie `{"$ref":"..."}`, cel w tym samym pliku i prawidłowy typ? Czy nie pominięto minimalnych obiektów zależnych?
 5. Czy listy operatorów nie mają duplikatów i więcej niż jednego głównego operatora? Czy geografia projektu i naboru wskazuje operatora przypisanego do tego samego obiektu?
-6. Czy wszystkie pary `geography.type/value` pochodzą z aktualnego katalogu? Czy nie pomylono powiatu z miastem na prawach powiatu, kodu gminy z nazwą ani zasięgu z adresem operatora?
+6. Czy wszystkie identyfikatory i nazwy w `geography[]` pochodzą z aktualnego katalogu? Czy nie pomylono powiatu z miastem na prawach powiatu, kodu gminy z nazwą ani zasięgu z adresem operatora?
 7. Czy zakres dat ma właściwą precyzję, spójne granice i godzinę tylko przy potwierdzeniu? Czy planowanego miesiąca/tygodnia nie zamieniono na wymyśloną datę? Czy status odpowiada zakresowi polecenia i dacie odniesienia?
 8. Czy każdy wariant finansowania ma właściwe `company_size`, stabilny klucz, procenty w skali 0–100, kwoty w PLN, właściwą podstawę limitu i warunki w `notes`? Czy nie wymyślono średniej albo stawki minimalnej z „do X%”?
 9. Czy `sources[].snapshot.text` jest wiernym tekstem, a nie listą faktów? Czy nie udajemy odczytania dokumentu, którego treść jest niedostępna?
@@ -2060,7 +2048,7 @@ Wykonaj ją przed wysłaniem; nie dołączaj opisu kontroli do końcowego JSON.
 | `last_checked_at is managed automatically` | Usuń to pole z importu. |
 | `Unknown object reference` | Dołącz minimalny obiekt docelowy do `objects`, sprawdź jego `key` i `$ref`. |
 | Nowy duplikat naboru po aktualizacji | Użyj istniejącego `key`/`importKey`/ID jako `key`; sama nazwa nie dopasowuje naboru. |
-| `Unknown geography value` | Skopiuj dokładną wartość odpowiedniego enumu z katalogu, nie etykietę ani samodzielnie odgadnięty kod. |
+| `Invalid TERC code`, `Unknown TERC code` lub `Ambiguous geography` | Sprawdź typ, kod i nazwę w obowiązującym katalogu. Sprawdź powiat i województwo, gdy nazwy się powtarzają. |
 | `geography.operator is required` | Dodaj przypisania operatorów i wskaż właściwego operatora w każdym wierszu geografii projektu lub naboru. |
 | `Duplicate ... document_type_key: other` | Konkretne pliki przenieś do `files`; w starszym `documents` każdy typ może wystąpić tylko raz. |
 | `Evidence mismatch` / zakres poza źródłem | Oblicz offsety od nowa na finalnym snapshotcie w punktach kodowych Unicode i sprawdź dokładną zgodność cytatu. |

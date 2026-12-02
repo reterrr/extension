@@ -86,20 +86,7 @@ interface BurbotSchemaEntry {
   [key: string]: unknown;
 }
 
-interface BurbotGeographyCatalogEntry {
-  type: string;
-  value: string;
-  label: string;
-  context?: string;
-  search: string;
-}
-
-interface BurbotGeographyApi {
-  types: Readonly<Record<string, string>>;
-  roles: Readonly<Record<string, string>>;
-  fields: Readonly<Record<string, BurbotFieldDefinition>>;
-  catalog: ReadonlyArray<BurbotGeographyCatalogEntry>;
-}
+type BurbotGeographyApi = typeof import("../domain/geographyRuntime").geographyRuntime;
 
 interface BurbotFundingApi {
   sizes: Readonly<Record<string, string>>;
