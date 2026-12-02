@@ -1,8 +1,10 @@
 import { indexReviewState, type ReviewStateIndex } from "../commits/stateIndex";
+import { stable } from "../commits/review";
+import { geographyConditionKey } from "../domain/geography.js";
 import { ImportSourcePool } from "./approvalEvidence";
 import { compareImportObject, type ImportObjectDiff } from "./approvalDiff";
 import { importIdentityIndex, naturalImportIdentity } from "./approvalIdentity";
-import { reviewFieldKey } from "./reviewSelection";
+import { importConflictFingerprint, reviewFieldKey } from "./reviewSelection";
 import type { EvidenceLocation } from "./resolveEvidence";
 import { buildImportApprovalPlan } from "./review";
 import {
@@ -14,6 +16,7 @@ import type {
   ImportedSource,
   LegacyStorageState,
   LegacyStoredObject,
+  LegacyStoredServiceCategory,
 } from "../types/legacy-storage";
 
 const collections = [
@@ -36,6 +39,8 @@ export interface BulkImportSummary {
   updated: number;
   unchanged: number;
   blocked: number;
+  unresolvedConflicts: number;
+  resolvedConflicts: number;
   fieldsChanged: number;
   financing: { added: number; updated: number };
   files: number;
@@ -54,6 +59,7 @@ export interface PreparedImportApproval {
 
 interface ApprovalOptions {
   selectedId?: string;
+  draftStamp?: string;
   signal?: AbortSignal;
   onProgress?: (processed: number, total: number) => void;
   uuid?: () => string;
@@ -160,6 +166,8 @@ function collectSummary(
     updated: 0,
     unchanged: 0,
     blocked: 0,
+    unresolvedConflicts: 0,
+    resolvedConflicts: 0,
     fieldsChanged: 0,
     financing: { added: 0, updated: 0 },
     files: 0,
@@ -167,6 +175,10 @@ function collectSummary(
     geography: 0,
   };
   for (const object of objects.values()) {
+    for (const conflict of object.conflicts) {
+      if (conflict.side) summary.resolvedConflicts++;
+      else summary.unresolvedConflicts++;
+    }
     switch (object.status) {
       case "NEW":
         summary.created++;
@@ -237,7 +249,8 @@ function dependenciesFor(
       !fields.has(field) &&
       object.values[field] !== undefined
     ) {
-      require(object.values[field], definition.references, definition.label ?? field);
+      require(object.values[field], definition.references, definition.label ??
+        field);
     }
   }
   for (const assignment of index.rows("operatorAssignments", object.id)) {
@@ -251,7 +264,7 @@ function dependenciesFor(
   return { dependencies: [...dependencies.values()], errors: [...errors] };
 }
 
-function normalizeOperatorRoles(
+function validateOperatorRoles(
   before: LegacyStorageState,
   after: LegacyStorageState,
   id: string,
@@ -265,15 +278,131 @@ function normalizeOperatorRoles(
       .map((row) => JSON.stringify([row.operatorId, row.operatorType]))
       .sort()
       .join();
-  if (
-    rows.length &&
-    roles(rows) !== roles(previous) &&
-    rows.filter((row) => row.operatorType === "GLOWNY").length !== 1
-  ) {
+  if (!rows.length || roles(rows) === roles(previous)) return;
+  if (new Set(rows.map((row) => row.operatorId)).size !== rows.length) {
+    throw new Error(
+      "Po imporcie operator może być przypisany do obiektu tylko raz.",
+    );
+  }
+  if (rows.filter((row) => row.operatorType === "GLOWNY").length !== 1) {
     throw new Error(
       "Po imporcie obiekt musi mieć dokładnie jednego operatora głównego.",
     );
   }
+}
+
+function validateResolvedLinks(
+  before: LegacyStorageState,
+  after: LegacyStorageState,
+  owner: string,
+  servicesForProject: (id: string) => LegacyStoredServiceCategory[],
+) {
+  const issues = (state: LegacyStorageState) => {
+    const assigned = new Set(
+      state.operatorAssignments?.map((row) => row.operatorId),
+    );
+    const files = new Set(state.fileSources?.map((row) => row.id));
+    const object = state.objects.find((row) => row.id === owner);
+    const project =
+      object?.type === "project"
+        ? owner
+        : String(object?.values.project_id ?? "");
+    const services = new Set(
+      [...(state.serviceCategories ?? []), ...servicesForProject(project)]
+        .filter((row) => row.objectId === project)
+        .map((row) => row.id),
+    );
+    const failures = new Map<string, string>();
+    for (const row of state.geographies ?? []) {
+      if (row.operatorId && !assigned.has(row.operatorId))
+        failures.set(
+          stable(["geography", row.id, row.operatorId]),
+          `Geografia „${row.name}” wymaga powiązanego przypisania operatora.`,
+        );
+    }
+    for (const row of state.documentRequirements ?? []) {
+      for (const id of [
+        row.original_file_source_id,
+        ...(row.source_file_source_ids ?? []),
+      ]) {
+        if (id && !files.has(id))
+          failures.set(
+            stable(["file", row.id, id]),
+            `Dokument „${row.label}” wymaga powiązanego pliku.`,
+          );
+      }
+    }
+    for (const row of state.financingRules ?? []) {
+      if (
+        row.service_category_id &&
+        !services.has(String(row.service_category_id))
+      )
+        failures.set(
+          stable(["service", row.id, row.service_category_id, project]),
+          "Usługa wariantu finansowania musi należeć do powiązanego projektu.",
+        );
+    }
+    const duplicates = <Row extends { id?: string }>(
+      rows: Row[],
+      identify: (row: Row) => string,
+      label: string,
+    ) => {
+      const seen = new Set<string>();
+      for (const row of rows) {
+        const key = identify(row);
+        if (seen.has(key)) failures.set(stable([label, row.id, key]), label);
+        seen.add(key);
+      }
+    };
+    duplicates(
+      state.fileSources ?? [],
+      (row) => row.url,
+      "Dwa pliki obiektu mają ten sam adres URL.",
+    );
+    duplicates(
+      state.geographies ?? [],
+      geographyConditionKey,
+      "Obiekt ma powtórzone przypisanie geograficzne.",
+    );
+    duplicates(
+      state.operatorContacts ?? [],
+      (row) => stable([row.kind, row.variant_no]),
+      "Obiekt ma powtórzony wariant kontaktu.",
+    );
+    return failures;
+  };
+  const original = issues(before);
+  return [
+    ...new Set(
+      [...issues(after)]
+        .filter(([key]) => !original.has(key))
+        .map(([, issue]) => issue),
+    ),
+  ];
+}
+
+function keepUsedImportSources(
+  state: LegacyStorageState,
+  working: LegacyStorageState,
+  sources: ImportSourcePool,
+) {
+  const ids = new Set(working.importSources?.map((row) => row.id));
+  const keys = new Set<string>();
+  for (const object of state.objects) {
+    for (const entries of Object.values(object.evidence ?? {})) {
+      for (const entry of entries) if (entry.sourceId) ids.add(entry.sourceId);
+    }
+  }
+  for (const entry of state.importTargetEvidence ?? [])
+    if (entry.sourceId) ids.add(entry.sourceId);
+  for (const file of state.fileSources ?? []) {
+    if (file.sourceImportKey) keys.add(file.sourceImportKey);
+    if (file.sourcePageImportKey) keys.add(file.sourcePageImportKey);
+  }
+  if (sources.sources.length)
+    state.importSources = sources.sources.filter(
+      (source) => ids.has(source.id) || keys.has(source.importKey),
+    );
 }
 
 export async function prepareBulkImport(
@@ -282,7 +411,7 @@ export async function prepareBulkImport(
   committed: LegacyStorageState,
   options: ApprovalOptions = {},
 ): Promise<PreparedImportApproval> {
-  const { selectedId, signal, onProgress } = options;
+  const { selectedId, signal, onProgress, draftStamp } = options;
   const uuid = options.uuid ?? (() => crypto.randomUUID());
   const now = options.now ?? new Date().toISOString();
   const preview = indexReviewState(session.previewState);
@@ -419,7 +548,7 @@ export async function prepareBulkImport(
         (matchedId ? stagedObjects.get(matchedId) : undefined);
       if (
         pendingIds.has(dependency.id) &&
-        result.get(dependency.id)?.status === "CONFLICT"
+        result.get(dependency.id)?.structuralIssues.length
       ) {
         problem(id, `Najpierw rozwiąż konflikt obiektu „${dependencyLabel}”.`);
       } else if (target?.issue || !actual || actual.type !== dependency.type) {
@@ -439,18 +568,22 @@ export async function prepareBulkImport(
         const excluded = exclusions.get(id) ?? [];
         const input = scopeState(preview, id, importedDependencies);
         input.importSources = importedSources(object, preview);
+        const servicesForProject = (dependencyId: string) => {
+          const owner = stage.get(dependencyId);
+          return owner
+            ? (owner.serviceCategories ?? []).filter(
+                (row) => row.objectId === dependencyId,
+              )
+            : (current.rows(
+                "serviceCategories",
+                dependencyId,
+              ) as unknown as LegacyStoredServiceCategory[]);
+        };
         const before = scopeState(
           current,
           existing?.id,
           linked,
-          (dependencyId) => {
-            const owner = stage.get(dependencyId);
-            return owner
-              ? (owner.serviceCategories ?? []).filter(
-                  (row) => row.objectId === dependencyId,
-                )
-              : current.rows("serviceCategories", dependencyId);
-          },
+          servicesForProject,
         );
         before.revision = revision;
         const approval = buildImportApprovalPlan(
@@ -474,33 +607,67 @@ export async function prepareBulkImport(
           sources,
         );
         const destination = staged.stagedObjectId;
-        normalizeOperatorRoles(before, staged.state, destination);
-        const comparison = compareImportObject(
+        validateOperatorRoles(before, staged.state, destination);
+        const saved = scopeState(baseline, destination, []);
+        const comparison = await compareImportObject(
           object,
           destination,
           before,
           staged.state,
-          scopeState(baseline, destination, []),
+          saved,
           approval.selectedDataFields,
           sources,
+          session.conflictResolutions,
+          () =>
+            importConflictFingerprint([
+              draftStamp,
+              committed.revision,
+              working.revision,
+              excluded,
+              saved,
+              scopeState(current, destination, []),
+              {
+                ...input,
+                importSources: input.importSources?.map(
+                  ({ snapshot, ...source }) => ({
+                    ...source,
+                    contentHash: snapshot.contentHash,
+                    parserVersion: snapshot.parserVersion,
+                    capturedAt: snapshot.capturedAt,
+                  }),
+                ),
+              },
+            ]),
         );
+        signal?.throwIfAborted();
+        const invalid = validateResolvedLinks(
+          before,
+          staged.state,
+          destination,
+          servicesForProject,
+        );
+        try {
+          validateOperatorRoles(before, staged.state, destination);
+        } catch (error) {
+          invalid.push(error instanceof Error ? error.message : String(error));
+        }
+        if (invalid.length) {
+          comparison.status = "CONFLICT";
+          comparison.structuralIssues = invalid;
+          comparison.issues.push(...invalid);
+        }
         result.set(id, comparison);
-        if (comparison.status !== "CONFLICT") {
+        if (!comparison.structuralIssues.length) {
           revision = staged.state.revision;
           links[object.importKey!] = destination;
-          statuses[id] = "APPROVED";
-          if (selectedId) {
-            for (const dependency of importedDependencies) {
-              if (statuses[dependency.id] === "REJECTED") continue;
-              links[dependency.importKey!] = localLinks[dependency.importKey!];
-              statuses[dependency.id] = "APPROVED";
-            }
-          }
           stagedObjects.set(
             destination,
             staged.state.objects.find((row) => row.id === destination)!,
           );
           stage.set(destination, staged.state);
+        }
+        if (comparison.status !== "CONFLICT") {
+          statuses[id] = "APPROVED";
           approvedIds.push(destination);
         }
       } catch (error) {
@@ -521,6 +688,8 @@ export async function prepareBulkImport(
         fieldsChanged: 0,
         groups: [],
         issues: [...problems.get(id)!],
+        conflicts: [],
+        structuralIssues: [...problems.get(id)!],
       });
     }
     if ((position + 1) % 12 === 0 || performance.now() - yielded > 16) {
@@ -557,6 +726,7 @@ export async function prepareBulkImport(
       });
     }
   }
+  keepUsedImportSources(workingState, working, sources);
   if (summary.blocked) {
     return {
       session,

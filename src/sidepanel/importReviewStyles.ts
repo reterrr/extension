@@ -511,6 +511,27 @@ style.textContent = `
   .import-diff-value { white-space: pre-wrap; overflow-wrap: anywhere; }
   .import-diff-value > button { display: block; margin-top: 4px; }
   .import-diff-evidence { margin-top: 8px; overflow-wrap: anywhere; }
+  .import-conflict-batch, .import-conflict-controls {
+    margin: 8px 0;
+    padding: 8px;
+    background: #f3f6f4;
+    border-radius: 6px;
+  }
+  .import-conflict-batch p { margin: 0 0 6px; }
+  .import-conflict-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    margin-bottom: 4px;
+  }
+  .import-conflict-actions button[aria-pressed="true"] {
+    color: #15573d;
+    font-weight: 700;
+    text-decoration: underline;
+  }
+  .import-conflict-controls[data-resolution="unresolved"] > small { color: #a22e26; }
+  .import-conflict-controls dd { margin: 0; }
   .import-diff-evidence ul, .import-bulk-conflicts ul { padding-inline-start: 18px; }
   .import-bulk-dialog {
     box-sizing: border-box;

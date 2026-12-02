@@ -1,3 +1,4 @@
+import { workspaceStorageInfo } from "../api/storage";
 import { withWorkspaceCommitLock } from "../storage/workspaceCommitLock";
 import { DRAFT_STORE, abortTransaction } from "../storage/draftDatabase";
 import {
@@ -65,7 +66,15 @@ export function persistImportApproval(
   draft: DraftCommit,
   session: ImportReviewSession,
 ): Promise<void> {
-  return withWorkspaceCommitLock(() => saveApproval(expected, draft, session));
+  return withWorkspaceCommitLock(async () => {
+    const saved = await workspaceStorageInfo();
+    if (saved.revision !== draft.baseRevision) {
+      throw new Error(
+        "Dane w SQLite zmieniły się od rozpoczęcia pracy w View. Odśwież View i sprawdź porównanie ponownie.",
+      );
+    }
+    await saveApproval(expected, draft, session);
+  });
 }
 
 async function saveApproval(
@@ -88,9 +97,6 @@ async function saveApproval(
       const [draftStamp, reviewStamp] = await Promise.all([
         requestResult<string | undefined>(drafts.get(DRAFT_STAMP_KEY)),
         requestResult<string | undefined>(reviews.get(REVIEW_STAMP_KEY)),
-        requestResult<{ id: string; sessionId: string } | undefined>(
-          reviews.get(SELECTED_KEY),
-        ),
       ]);
       if (
         draftStamp !== expected.draftStamp ||

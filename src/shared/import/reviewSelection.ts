@@ -1,4 +1,11 @@
-import type { ImportReviewSession } from "../types/importReview";
+import { stable } from "../commits/review";
+import type { StoredReviewChange } from "../types/commit";
+import type {
+  ImportConflictReference,
+  ImportConflictSide,
+  ImportReviewSession,
+} from "../types/importReview";
+import type { LegacyStorageState } from "../types/legacy-storage";
 import type { EvidenceLocation } from "./resolveEvidence";
 
 const collections = {
@@ -133,4 +140,108 @@ export function acceptedReviewValues(
         )),
   );
   return { ...session, previewState: state };
+}
+
+export async function importConflictFingerprint(
+  snapshot: unknown,
+): Promise<string> {
+  const bytes = new TextEncoder().encode(stable(snapshot));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
+}
+
+export function setImportConflictResolutions(
+  session: ImportReviewSession,
+  conflicts: readonly ImportConflictReference[],
+  side: ImportConflictSide,
+  now: string,
+): ImportReviewSession {
+  if (
+    conflicts.some(
+      ({ objectId }) => session.statusByObjectId[objectId] !== "PENDING",
+    )
+  ) {
+    throw new Error(
+      "Niektóre konflikty zostały już zmienione. Odśwież porównanie.",
+    );
+  }
+  const resolutions = { ...session.conflictResolutions };
+  for (const { id, fingerprint } of conflicts) {
+    resolutions[id] = { side, fingerprint };
+  }
+  return { ...session, conflictResolutions: resolutions, updatedAt: now };
+}
+
+type Row = Record<string, unknown>;
+type AttachmentRows = Record<string, Row[]>;
+
+/** Restore only the part of the staged proposal explicitly kept from View. */
+export function keepImportChanges(
+  proposed: LegacyStorageState,
+  current: LegacyStorageState,
+  kept: ReadonlyMap<StoredReviewChange, ReadonlySet<string> | null>,
+) {
+  const state = proposed as unknown as Row;
+  for (const [change, fields] of kept) {
+    const { target, before, after, objectId } = change;
+    const object = proposed.objects.find((row) => row.id === objectId)!;
+    const objectValues = object as unknown as Row;
+    if (target.kind === "field") {
+      for (const [map, key] of [
+        ["values", "value"],
+        ["evidence", "evidence"],
+        ["manualFields", "manual"],
+      ] as const) {
+        if (before && Object.hasOwn(before, key)) {
+          ((objectValues[map] ??= {}) as Row)[target.key] = before[key];
+        } else if (objectValues[map]) {
+          delete (objectValues[map] as Row)[target.key];
+        }
+      }
+      if (BurbotSchema[object.type]?.primary === target.key) {
+        object.label = current.objects.find(
+          (row) => row.id === objectId,
+        )?.label;
+      }
+    } else if (target.kind === "property") {
+      if (before) objectValues[target.key] = before.value;
+      else delete objectValues[target.key];
+    } else if (target.kind === "row") {
+      const local = before?.row as Row | undefined;
+      const staged = after?.row as Row | undefined;
+      const rows = state[target.collection!] as Row[] | undefined;
+      if (fields && local && staged) {
+        const row = { ...staged };
+        for (const field of fields) {
+          if (Object.hasOwn(local, field)) row[field] = local[field];
+          else delete row[field];
+        }
+        state[target.collection!] = rows?.map((entry) =>
+          entry === staged ? row : entry,
+        );
+      } else {
+        state[target.collection!] = [
+          ...(rows ?? []).filter((row) => row !== staged),
+          ...(local ? [local] : []),
+        ];
+      }
+    }
+
+    const local = (before?.attachments ?? {}) as AttachmentRows;
+    const staged = (after?.attachments ?? {}) as AttachmentRows;
+    for (const collection of Object.keys({ ...local, ...staged })) {
+      const included = (row: Row) => !fields || fields.has(String(row.field));
+      const replaced = new Set((staged[collection] ?? []).filter(included));
+      const retained = (local[collection] ?? []).filter(included);
+      if (!replaced.size && !retained.length) continue;
+      state[collection] = [
+        ...((state[collection] ?? []) as Row[]).filter(
+          (row) => !replaced.has(row),
+        ),
+        ...retained,
+      ];
+    }
+  }
 }

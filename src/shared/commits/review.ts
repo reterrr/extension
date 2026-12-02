@@ -252,7 +252,7 @@ export function reviewChanges(draft: DraftCommit): StoredReviewChange[] {
 }
 
 /** Main-operator handovers must never be applied or undone one row at a time. */
-function groupOperatorRoles(
+export function groupOperatorRoles(
   indexes: ReviewStateIndex[],
   changes: StoredReviewChange[],
 ): StoredReviewChange[] {

@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { evidenceUrl, sourceIdentity } from "../shared/import/provenance.js";
 import { resolveImportEvidence, type EvidenceLocation } from "../shared/import/resolveEvidence";
-import { canExcludeReviewField, reviewFieldKey, setReviewFieldExcluded } from "../shared/import/reviewSelection";
+import { canExcludeReviewField, reviewFieldKey, setImportConflictResolutions, setReviewFieldExcluded } from "../shared/import/reviewSelection";
 import { createBrowserSourceReader } from "./aiImportSources";
 import { ImportReviewEvidence } from "./ImportReviewEvidence";
 import { publishUiState } from "../shared/api/storage";
 import { readImportApprovalState, persistImportApproval } from "../shared/import/approvalStore";
 import { prepareBulkImport } from "../shared/import/bulkApproval";
 import type { DraftCommit } from "../shared/types/commit";
-import type { ImportObjectDiff } from "../shared/import/approvalDiff";
-import { BulkImportDialog, ImportObjectComparison } from "./ImportComparison";
+import type { ImportConflict, ImportObjectDiff } from "../shared/import/approvalDiff";
+import { BulkImportDialog, ImportConflictBatchControls, ImportObjectComparison } from "./ImportComparison";
 import {
   allImportReviewEvidenceViews,
   importReviewView,
@@ -33,6 +33,7 @@ import {
   addObjectsToView,
 } from "../shared/search/objectView.js";
 import type {
+  ImportConflictSide,
   ImportReviewSession,
   ImportReviewEvidenceView,
   ImportReviewView,
@@ -254,7 +255,9 @@ async function prepareCurrentImport(
   options.signal?.throwIfAborted();
   const current = snapshot.draft?.workingState ?? await readWorkspaceState(true);
   const committed = snapshot.draft?.baseState ?? current;
-  const approval = await prepareBulkImport(snapshot.session, current, committed, options);
+  const approval = await prepareBulkImport(snapshot.session, current, committed, {
+    ...options, draftStamp: snapshot.versions.draftStamp,
+  });
   return { ...snapshot, current, committed, approval };
 }
 
@@ -279,6 +282,7 @@ export function ImportReviewPanel() {
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [filter, setFilter] = useState<ChangeFilter>("ALL");
   const [inspectedImportId, setInspectedImportId] = useState<string | null>(null);
+  const [selectedConflicts, setSelectedConflicts] = useState<Set<string>>(() => new Set());
   const [groupLimits, setGroupLimits] = useState<Record<string, number>>({});
   const comparisonController = useRef<AbortController | null>(null);
   const windowIdRef = useRef<number | null>(null);
@@ -426,6 +430,8 @@ export function ImportReviewPanel() {
     modeRef.current = mode;
   }, [mode]);
 
+  useEffect(() => setSelectedConflicts(new Set()), [session?.id]);
+
   useEffect(() => {
     if (!session || mode !== "review" || !view.pendingCount) {
       setProgress(null);
@@ -433,7 +439,7 @@ export function ImportReviewPanel() {
     }
     const controller = new AbortController();
     comparisonController.current = controller;
-    setProposal(null);
+    setProposal((previous) => previous?.session?.id === session.id ? previous : null);
     setComparisonError("");
     setProgress({ done: 0, total: view.pendingCount });
     void prepareCurrentImport(session.id, {
@@ -469,6 +475,33 @@ export function ImportReviewPanel() {
     comparisonController.current?.abort();
     setProgress(null);
     setComparisonError("Porównanie przerwane.");
+  }
+
+  const comparisonReady = !!proposal && proposal.session?.id === session?.id &&
+    proposal.session?.updatedAt === session?.updatedAt && !progress && !comparisonError;
+
+  function selectConflict(id: string, selected: boolean) {
+    setSelectedConflicts((previous) => {
+      const next = new Set(previous);
+      if (selected) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  function resolveConflicts(conflicts: ImportConflict[], side: ImportConflictSide) {
+    if (!session || !comparisonReady || busy || !conflicts.length) return;
+    void evidenceAction(async () => {
+      const updatedAt = new Date(Math.max(Date.now(), (Date.parse(session.updatedAt) || 0) + 1)).toISOString();
+      const next = setImportConflictResolutions(session, conflicts, side, updatedAt);
+      await writeImportReview(next, session);
+      setSession(next);
+      setSelectedConflicts((previous) => {
+        const remaining = new Set(previous);
+        for (const conflict of conflicts) remaining.delete(conflict.id);
+        return remaining;
+      });
+    });
   }
 
   useEffect(() => {
@@ -591,15 +624,12 @@ export function ImportReviewPanel() {
   }
 
   async function applyProposal(prepared: ImportProposal, individual: boolean) {
-    const { approval, committed, current, versions } = prepared;
+    const { approval, committed, versions } = prepared;
     if (approval.summary.blocked || !approval.approvedIds.length) {
       const issues = [...approval.objects.values()].flatMap((object) => object.issues);
       throw new Error(issues[0] ?? "Brak obiektów do zatwierdzenia.");
     }
     const now = new Date().toISOString();
-    if (!prepared.draft && (await readWorkspaceState(true)).revision !== current.revision) {
-      throw new Error("Zapisane dane zmieniły się podczas przeglądu. Odśwież porównanie.");
-    }
     const draft: DraftCommit = {
       ...(prepared.draft ?? {
         id: crypto.randomUUID(), createdAt: now, baseRevision: committed.revision,
@@ -707,11 +737,17 @@ export function ImportReviewPanel() {
   }
 
   async function approve() {
-    if (!session?.selectedObjectId || busy) return;
+    if (!session?.selectedObjectId || busy || !proposal || !comparisonReady) return;
     setBusy(true);
     setError("");
     try {
       const prepared = await prepareCurrentImport(session.id, { selectedId: session.selectedObjectId });
+      if (prepared.versions.draftStamp !== proposal.versions.draftStamp ||
+          prepared.versions.reviewStamp !== proposal.versions.reviewStamp ||
+          prepared.committed.revision !== proposal.committed.revision) {
+        refreshComparison();
+        throw new Error("View lub import zmieniły się podczas przeglądu. Sprawdź odświeżone porównanie.");
+      }
       await applyProposal(prepared, true);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -721,7 +757,7 @@ export function ImportReviewPanel() {
   }
 
   async function approveAll() {
-    if (!proposal || busy || !summaryOpen) return;
+    if (!proposal || busy || !summaryOpen || !comparisonReady) return;
     setBusy(true);
     setError("");
     try {
@@ -889,7 +925,9 @@ export function ImportReviewPanel() {
     );
   }
 
-  const comparisons = proposal?.approval.objects;
+  const comparisons = proposal?.session?.id === session.id ? proposal?.approval.objects : undefined;
+  const conflicts = comparisons ? [...comparisons.values()].flatMap((object) => object.conflicts) : [];
+  const conflictActions = { disabled: busy || !comparisonReady, selectedConflicts, onResolve: resolveConflicts };
   const selected = view.objects.find((object) => object.id === view.selectedObjectId);
   const selectedComparison = selected && comparisons?.get(selected.id);
   const existingTarget = selectedComparison?.targetLabel;
@@ -1016,6 +1054,7 @@ export function ImportReviewPanel() {
             <span role="alert">{comparisonError}</span>
             <button type="button" className="text-button" onClick={refreshComparison}>Odśwież porównanie</button>
           </div>}
+          {!summaryOpen && <ImportConflictBatchControls conflicts={conflicts} {...conflictActions} />}
           <div className="import-review-layout">
             <aside className="import-review-list">
               <label className="import-diff-filter">
@@ -1074,6 +1113,7 @@ export function ImportReviewPanel() {
                   {selectedComparison && proposal && <ImportObjectComparison
                     key={`comparison-${selected.id}`} comparison={selectedComparison} current={proposal.current}
                     proposed={proposal.approval.proposedState} committed={proposal.committed}
+                    {...conflictActions} onSelect={selectConflict}
                   />}
                   <ImportReviewEvidence
                     session={session}
@@ -1404,7 +1444,7 @@ export function ImportReviewPanel() {
                         <button
                           type="button"
                           className="primary import-review-approve"
-                          disabled={busy || selectedComparison?.groups.some((group) => group.status === "CONFLICT")}
+                          disabled={busy || !comparisonReady || selectedComparison?.status === "CONFLICT"}
                           onClick={() => void approve()}
                         >
                           {existingTarget
@@ -1422,8 +1462,9 @@ export function ImportReviewPanel() {
             </div>
           </div>
           {summaryOpen && <BulkImportDialog
-            summary={proposal?.approval.summary} progress={progress} busy={busy} conflicts={blocked}
+            summary={comparisonReady ? proposal?.approval.summary : undefined} progress={progress} busy={busy} conflicts={blocked}
             error={error || comparisonError}
+            resolutionControls={<ImportConflictBatchControls conflicts={conflicts} {...conflictActions} />}
             onCancel={() => { setSummaryOpen(false); setError(""); cancelComparison(); }}
             onConfirm={() => void approveAll()}
             onInspect={(id) => { setSummaryOpen(false); setFilter("CONFLICT"); void select(id); }}

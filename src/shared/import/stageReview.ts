@@ -671,8 +671,13 @@ function stageExistingObjectUpdate(
   if (replacedTemplates.size) {
     const linked = new Set((state.documentRequirements ?? []).flatMap((row) =>
       [row.original_file_source_id, ...(row.source_file_source_ids ?? [])]));
-    state.fileSources = state.fileSources?.filter((file) =>
-      !replacedTemplates.has(file.id) || linked.has(file.id));
+    const removed = new Set([...replacedTemplates].filter((id) => !linked.has(id)));
+    state.fileSources = state.fileSources?.filter((file) => !removed.has(file.id));
+    const retained = (entry: { target?: { kind: string; id: string } }) =>
+      entry.target?.kind !== "file_source" || !removed.has(entry.target.id);
+    state.rules = state.rules.filter(retained);
+    state.fieldEvidence = state.fieldEvidence?.filter(retained);
+    state.importTargetEvidence = state.importTargetEvidence?.filter(retained);
   }
 
   staleEvidence(original, state, target.id, true);

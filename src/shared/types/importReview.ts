@@ -2,7 +2,15 @@ import type { EvidenceLocation } from "../import/resolveEvidence";
 import type { ImportProvenance, LegacyStorageState } from "./legacy-storage";
 
 export type ImportReviewObjectStatus = "PENDING" | "APPROVED" | "REJECTED";
-export type ImportReviewEditorType = "text" | "number" | "date" | "time" | "select";
+export type ImportReviewEditorType =
+  "text" | "number" | "date" | "time" | "select";
+export type ImportConflictSide = "ours" | "theirs";
+
+export interface ImportConflictReference {
+  id: string;
+  objectId: string;
+  fingerprint: string;
+}
 
 export interface ImportReviewSession {
   id: string;
@@ -17,6 +25,10 @@ export interface ImportReviewSession {
   importedFinancingFieldsByObjectId: Record<string, Record<string, string[]>>;
   selectedObjectId: string | null;
   excludedFields?: EvidenceLocation[];
+  conflictResolutions?: Record<
+    string,
+    { side: ImportConflictSide; fingerprint: string }
+  >;
 }
 
 export interface ImportReviewEditorOption {

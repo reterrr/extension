@@ -1,21 +1,42 @@
 import {
+  groupOperatorRoles,
   importComparisonSnapshots,
   OMIT_REVIEW_DETAILS,
   stable,
 } from "../commits/review";
-import { geographyRoles, geographyTypes } from "../domain/geography.js";
+import { indexReviewState } from "../commits/stateIndex";
+import {
+  geographyConditionKey,
+  geographyRoles,
+  geographyTypes,
+} from "../domain/geography.js";
 import type { StoredReviewChange } from "../types/commit";
 import type {
+  ImportConflictReference,
+  ImportConflictSide,
+  ImportReviewSession,
+} from "../types/importReview";
+import type {
+  ImportedEvidence,
   LegacyStorageState,
   LegacyStoredObject,
 } from "../types/legacy-storage";
 import { evidenceIdentity, type ImportSourcePool } from "./approvalEvidence";
+import { hasTextEvidence, mergeProofs, proofSignature } from "./provenance.js";
+import { keepImportChanges } from "./reviewSelection";
 
 type RecordValues = Record<string, unknown>;
 export type ImportValueStatus =
   "ADDED" | "MODIFIED" | "UNCHANGED" | "REMOVED" | "CONFLICT";
 export type ImportObjectChangeStatus =
   "NEW" | "MODIFIED" | "UNCHANGED" | "CONFLICT";
+
+export interface ImportConflict extends ImportConflictReference {
+  label: string;
+  side?: ImportConflictSide;
+  stale: boolean;
+  evidence?: { sqlite: string[]; ours: string[]; theirs: string[] };
+}
 
 export interface ImportValueDiff {
   field: string;
@@ -25,6 +46,8 @@ export interface ImportValueDiff {
   after: unknown;
   committed: unknown;
   showCommitted: boolean;
+  conflictId?: string;
+  proposedLabel?: string;
   format?: Record<string, unknown>;
 }
 
@@ -36,6 +59,7 @@ export interface ImportDiffGroup {
   status: ImportValueStatus;
   fields: ImportValueDiff[];
   evidence: { added: string[]; removed: string[] };
+  conflictIds: string[];
 }
 
 export interface ImportObjectDiff {
@@ -46,6 +70,8 @@ export interface ImportObjectDiff {
   fieldsChanged: number;
   groups: ImportDiffGroup[];
   issues: string[];
+  conflicts: ImportConflict[];
+  structuralIssues: string[];
 }
 
 const labels: Record<string, string> = {
@@ -145,56 +171,193 @@ function definitionFor(
   return undefined;
 }
 
+interface ComparedProof {
+  field: string;
+  label: string;
+  description?: string;
+  manual?: boolean;
+  imported?: ImportedEvidence;
+}
+
 function proofs(
+  change: StoredReviewChange,
   snapshot: RecordValues | null,
   sources: ImportSourcePool,
-  manualOnly = false,
 ) {
-  const evidence = new Map<string, string>();
+  const evidence = new Map<string, ComparedProof>();
   if (!snapshot) return evidence;
-  const attachments = snapshot.attachments as
-    | Record<string, RecordValues[]>
-    | undefined;
-  const entries = manualOnly
-    ? [...(attachments?.rules ?? []), ...(attachments?.fieldEvidence ?? [])]
-    : [
-        ...((snapshot.evidence ?? []) as RecordValues[]),
-        ...Object.values(attachments ?? {}).flat(),
-      ];
-  for (const entry of entries) {
-    const key = stable([
-      entry.field,
-      evidenceIdentity(
-        entry as unknown as Parameters<typeof evidenceIdentity>[0],
-        sources,
-      ),
-    ]);
+  const attachments = (snapshot.attachments ?? {}) as Record<
+    string,
+    RecordValues[]
+  >;
+  const add = (entry: RecordValues, manual: boolean) => {
+    const field = String(entry.field ?? change.target.key);
+    const normalized = Object.fromEntries(
+      Object.entries(entry).filter(([key]) => !OMIT_REVIEW_DETAILS.has(key)),
+    );
+    const proof = normalized as unknown as ImportedEvidence;
     const source = entry.sourceId
       ? sources.canonical(String(entry.sourceId))
       : undefined;
-    const address = source?.url ?? source?.importKey;
-    const provenance = entry.provenance as { url?: string } | undefined;
-    evidence.set(
-      key,
-      String(provenance?.url ?? address ?? entry.pageUrl ?? "Zapisany dowód"),
+    const key = stable([field, evidenceIdentity(proof, sources)]);
+    const provenance = entry.provenance as
+      { url?: string; quote?: string } | undefined;
+    const label = String(
+      provenance?.url ?? source?.url ?? entry.pageUrl ?? "Zapisany dowód",
     );
-  }
-  if (manualOnly) return evidence;
+    evidence.set(key, {
+      field,
+      label,
+      description: [
+        label,
+        entry.selector,
+        entry.rawValue ?? provenance?.quote ?? entry.sampleValue,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      ...(manual ? { manual } : { imported: proof }),
+    });
+  };
+  for (const proof of (snapshot.evidence ?? []) as RecordValues[])
+    add(proof, false);
+  for (const [collection, entries] of Object.entries(attachments))
+    for (const entry of entries)
+      add(entry, collection !== "importTargetEvidence");
+
   const row = snapshot.row as RecordValues | undefined;
-  for (const key of ["sourceImportKey", "sourcePageImportKey"]) {
-    if (row?.[key]) {
-      const identity = String(row[key]);
-      const source = sources.canonical(identity);
-      evidence.set(
-        stable([key, source?.id ?? identity]),
-        source?.url ?? source?.importKey ?? identity,
-      );
-    }
+  for (const field of ["sourceImportKey", "sourcePageImportKey"]) {
+    if (!row?.[field]) continue;
+    const identity = String(row[field]);
+    const source = sources.canonical(identity);
+    evidence.set(stable([field, source?.id ?? identity]), {
+      field,
+      label: source?.url ?? source?.importKey ?? identity,
+    });
   }
   return evidence;
 }
 
-export function compareImportObject(
+function losesProvenance(
+  key: string,
+  proof: ComparedProof,
+  saved: Map<string, ComparedProof>,
+  proposed: Map<string, ComparedProof>,
+  sources: ImportSourcePool,
+) {
+  if (proposed.has(key)) return false;
+  // A capture or rule is independent of the import. Replacing it always
+  // requires a choice, including when it was already saved in SQLite.
+  if (proof.manual) return true;
+  if (saved.has(key)) return false;
+  const original = proof.imported;
+  if (!original) return true;
+  const canonical = (id: string) => sources.canonical(id)?.id ?? id;
+  const signature = proofSignature(original, canonical);
+  const incoming = [...proposed.values()].flatMap((entry) =>
+    entry.field === proof.field && entry.imported ? [entry.imported] : [],
+  );
+  if (incoming.some((entry) => proofSignature(entry, canonical) === signature))
+    return false;
+  // A stricter verification of the same citation carries the provenance forward.
+  return (
+    hasTextEvidence(original) ||
+    mergeProofs([original], incoming, canonical).some(
+      (entry) => proofSignature(entry, canonical) === signature,
+    )
+  );
+}
+
+function rowIdentities(
+  collection: string | undefined,
+  row: RecordValues,
+  saved = false,
+) {
+  const keys = row.importKey ? [stable(["importKey", row.importKey])] : [];
+  let natural: unknown;
+  switch (collection) {
+    case "fileSources":
+      natural = row.url;
+      break;
+    case "documentRequirements":
+      natural = row.document_type_key;
+      if (row.original_file_source_id)
+        keys.push(stable(["file", row.original_file_source_id]));
+      break;
+    case "geographies":
+      natural = geographyConditionKey(
+        row as Parameters<typeof geographyConditionKey>[0],
+      );
+      break;
+    case "operatorAssignments":
+      natural = row.operatorId;
+      break;
+    case "operatorContacts":
+      natural = row.kind && [row.kind, row.variant_no];
+      break;
+    case "financingRules":
+      natural = (!saved || !row.importKey) &&
+        row.company_size && [row.company_size, row.variant_no];
+      break;
+    case "serviceCategories":
+      natural =
+        typeof row.label === "string" &&
+        row.label.trim().toLocaleLowerCase("pl-PL");
+      break;
+  }
+  if (natural) keys.push(stable(["natural", natural]));
+  return keys;
+}
+
+function savedRowsByIdentity(changes: StoredReviewChange[]) {
+  const identities = new Map<string, StoredReviewChange | null>();
+  for (const change of changes) {
+    if (
+      change.target.kind !== "row" ||
+      !change.before?.row ||
+      change.after?.row
+    )
+      continue;
+    for (const identity of rowIdentities(
+      change.target.collection,
+      change.before.row as RecordValues,
+      true,
+    )) {
+      const key = stable([change.target.collection, identity]);
+      identities.set(key, identities.has(key) ? null : change);
+    }
+  }
+  return identities;
+}
+
+const documentCondition = new Set(["requirement", "condition"]);
+const fileOrigin = new Set(["url", "fileType", "name", "sourceImportKey"]);
+const atomicCollections = new Set([
+  "geographies",
+  "operatorAssignments",
+  "operatorContacts",
+]);
+const referenceFields = new Set([
+  "operatorId",
+  "service_category_id",
+  "original_file_source_id",
+  "source_file_source_ids",
+]);
+const documentFileFields: Record<string, string> = {
+  display_name: "label",
+  intended_use: "purpose",
+  client_requirement: "condition",
+  condition: "condition",
+  signature_requirement: "signature_requirement",
+};
+
+interface MergeScope {
+  label: string;
+  parts: Map<StoredReviewChange, Set<string> | null>;
+  conflict: boolean;
+  evidence?: ImportConflict["evidence"];
+}
+
+export async function compareImportObject(
   preview: LegacyStoredObject,
   objectId: string,
   current: LegacyStorageState,
@@ -202,125 +365,349 @@ export function compareImportObject(
   committed: LegacyStorageState,
   fields: string[],
   sources: ImportSourcePool,
-): ImportObjectDiff {
+  resolutions: ImportReviewSession["conflictResolutions"],
+  fingerprint: () => Promise<string>,
+): Promise<ImportObjectDiff> {
   const existing = current.objects.find((object) => object.id === objectId);
+  const savedChanges = importComparisonSnapshots(committed, current, objectId);
   const sqliteSnapshots = new Map(
-    importComparisonSnapshots(committed, current, objectId).map((change) => [
-      change.id,
-      change,
-    ]),
+    savedChanges.map((change) => [change.id, change]),
   );
+  const deletedRows = savedRowsByIdentity(savedChanges);
   const selectedFields = new Set(fields);
+  const scopes = new Map<string, MergeScope>();
   const groups: ImportDiffGroup[] = [];
-  let fieldsChanged = 0;
-  let collisions = 0;
+  const groupScopes = new Map<
+    ImportDiffGroup,
+    { changed: Set<string>; evidenceChanged: Set<string> }
+  >();
+  const candidates = importComparisonSnapshots(current, proposed, objectId);
+  const groupId = (...parts: string[]) =>
+    JSON.stringify([preview.id, ...parts]);
+  const savedFor = (change: StoredReviewChange) => {
+    const direct = sqliteSnapshots.get(change.id);
+    if (change.target.kind !== "row" || direct?.before?.row) return direct;
+    const collection = change.target.collection;
+    for (const identity of rowIdentities(
+      collection,
+      values(change, change.before?.row ? "before" : "after"),
+    )) {
+      const match = deletedRows.get(stable([collection, identity]));
+      if (match) return match;
+    }
+    return direct;
+  };
 
-  for (const change of importComparisonSnapshots(current, proposed, objectId)) {
-    if (change.target.kind === "object" || change.target.key === "importKey")
+  const linkedDocuments = new Map<unknown, string>();
+  const atomicRows = new Map<string, { id: string; label: string }>();
+  const fileChanges = new Map(
+    candidates
+      .filter((change) => change.target.collection === "fileSources")
+      .map((change) => [change.target.key, change]),
+  );
+  for (const change of candidates) {
+    if (change.target.collection !== "documentRequirements") continue;
+    const local = values(change, "before");
+    const imported = values(change, "after");
+    const ours = local.original_file_source_id;
+    const theirs = imported.original_file_source_id;
+    if (
+      ours === theirs &&
+      local.fulfillment_mode === imported.fulfillment_mode
+    ) {
+      if (ours) linkedDocuments.set(ours, change.target.key);
       continue;
+    }
+    const transition = {
+      id: groupId(
+        "document-template",
+        savedFor(change)?.target.key ?? change.target.key,
+      ),
+      label: change.label,
+    };
+    atomicRows.set(change.id, transition);
+    for (const file of [ours, theirs]) {
+      const dependent = fileChanges.get(String(file));
+      if (dependent && (!dependent.before?.row || !dependent.after?.row)) {
+        atomicRows.set(dependent.id, transition);
+      }
+    }
+  }
+  const assignmentChanges = candidates.filter(
+    (change) =>
+      change.target.collection === "operatorAssignments" &&
+      stable(change.before?.row) !== stable(change.after?.row),
+  );
+  for (const change of groupOperatorRoles(
+    [indexReviewState(current), indexReviewState(proposed)],
+    assignmentChanges,
+  )) {
+    if (change.members) {
+      const transition = { id: groupId("operator-roles"), label: change.label };
+      for (const member of change.members)
+        atomicRows.set(member.id, transition);
+    }
+  }
+
+  for (const change of candidates) {
+    const { target } = change;
+    if (target.kind === "object" || target.key === "importKey") continue;
+    const row = target.kind === "row";
     const old = values(change, "before");
     const next = values(change, "after");
-    const sqlite = sqliteSnapshots.get(change.id);
+    const sqlite = savedFor(change);
     const base = sqlite ? values(sqlite, "before") : {};
-    const previousProofs = proofs(change.before, sources);
-    const nextProofs = proofs(change.after, sources);
-    const previousManual = proofs(change.before, sources, true);
-    const nextManual = proofs(change.after, sources, true);
-    const baseManual = proofs(sqlite?.before ?? null, sources, true);
-    const removesLocalProof = Array.from(previousManual.keys()).some(
-      (key) => !nextManual.has(key) && !baseManual.has(key),
-    );
-    if (removesLocalProof) collisions++;
-    const evidence = {
-      added: [...nextProofs]
-        .filter(([key]) => !previousProofs.has(key))
-        .map(([, value]) => value),
-      removed: [...previousProofs]
-        .filter(([key]) => !nextProofs.has(key))
-        .map(([, value]) => value),
+    const rowKey =
+      !change.before?.row && sqlite?.before?.row
+        ? sqlite.target.key
+        : target.key;
+    const added = row && !change.before?.row;
+    const removed = row && !change.after?.row;
+    const wholeRow =
+      row &&
+      (added || removed || atomicCollections.has(target.collection ?? ""));
+    const transition = atomicRows.get(change.id);
+    const linkedDocument = linkedDocuments.get(target.key);
+    const changedScopes = new Set<string>();
+    const evidenceScopes = new Set<string>();
+    const fieldScopes = new Map<string, string>();
+
+    const track = (field: string, label: string, collision: boolean) => {
+      const collection = target.collection ?? target.kind;
+      let id = transition?.id;
+      if (!id) {
+        if (wholeRow) id = groupId(collection, rowKey);
+        else if (collection === "documentRequirements") {
+          const key = documentCondition.has(field) ? "condition" : field;
+          id = groupId(collection, rowKey, key);
+        } else if (
+          collection === "fileSources" &&
+          linkedDocument &&
+          documentFileFields[field]
+        ) {
+          id = groupId(
+            "documentRequirements",
+            linkedDocument,
+            documentFileFields[field],
+          );
+        } else {
+          const key =
+            collection === "fileSources" && fileOrigin.has(field)
+              ? "url"
+              : collection === "fileSources" && field === "sourcePageImportKey"
+                ? "sourcePageUrl"
+                : collection === "fileSources" && field === "client_requirement"
+                  ? "condition"
+                  : field;
+          id = groupId(collection, rowKey, key);
+        }
+      }
+      let scope = scopes.get(id);
+      if (!scope) {
+        scope = {
+          label:
+            transition?.label ??
+            (wholeRow
+              ? change.label
+              : row
+                ? `${change.label} · ${label}`
+                : label),
+          parts: new Map(),
+          conflict: false,
+        };
+        scopes.set(id, scope);
+      }
+      if (wholeRow || transition || !row) {
+        scope.parts.set(change, null);
+      } else {
+        const members = scope.parts.get(change) ?? new Set<string>();
+        members.add(field);
+        scope.parts.set(change, members);
+      }
+      scope.conflict ||= collision;
+      fieldScopes.set(field, id);
+      return { id, scope };
     };
+
     const differences: ImportValueDiff[] = [];
     for (const field of new Set([...Object.keys(old), ...Object.keys(next)])) {
-      if (
-        change.target.kind === "row" &&
-        (OMIT_REVIEW_DETAILS.has(field) || extraMetadata.has(field))
-      )
+      if (row && (OMIT_REVIEW_DETAILS.has(field) || extraMetadata.has(field)))
         continue;
       const before = old[field];
       const after = next[field];
       if (!hasValue(before) && !hasValue(after)) continue;
       const changed = !equals(field, before, after);
       const local = !equals(field, base[field], before);
-      if (
-        !changed &&
-        change.target.kind === "field" &&
-        !selectedFields.has(field) &&
-        !evidence.added.length &&
-        !evidence.removed.length
-      )
+      if (!changed && target.kind === "field" && !selectedFields.has(field))
         continue;
       const status = !changed
         ? "UNCHANGED"
-        : existing && local
-          ? "CONFLICT"
-          : !hasValue(before)
-            ? "ADDED"
-            : !hasValue(after)
-              ? "REMOVED"
-              : "MODIFIED";
-      if (changed) fieldsChanged++;
-      if (status === "CONFLICT") collisions++;
+        : !hasValue(before)
+          ? "ADDED"
+          : !hasValue(after)
+            ? "REMOVED"
+            : "MODIFIED";
       const format = definitionFor(change, field, { ...old, ...next });
-      differences.push({
+      const label = String(format?.label ?? labels[field] ?? field);
+      if (changed) {
+        const { id } = track(
+          field,
+          label,
+          !!existing && (local || (added && !!sqlite?.before?.row)),
+        );
+        changedScopes.add(id);
+      }
+      const difference: ImportValueDiff = {
         field,
-        label: String(format?.label ?? labels[field] ?? field),
+        label,
         status,
         before,
         after,
         committed: base[field],
         showCommitted: !!existing && local,
         ...(format ? { format } : {}),
-      });
+      };
+      if (format?.type === "reference" || referenceFields.has(field)) {
+        difference.proposedLabel = displayImportDiffValue(
+          after,
+          difference,
+          proposed,
+        );
+      }
+      differences.push(difference);
     }
+
+    const ours = proofs(change, change.before, sources);
+    const theirs = proofs(change, change.after, sources);
+    const saved = proofs(change, sqlite?.before ?? null, sources);
+    const addedProofs = [...theirs].filter(([key]) => !ours.has(key));
+    const removedProofs = [...ours].filter(([key]) => !theirs.has(key));
+    const lost = new Set(
+      removedProofs
+        .filter(([key, proof]) =>
+          losesProvenance(key, proof, saved, theirs, sources),
+        )
+        .map(([key]) => key),
+    );
+    for (const [key, proof] of [...addedProofs, ...removedProofs]) {
+      const { id, scope } = track(
+        proof.field,
+        labels[proof.field] ?? proof.field,
+        lost.has(key),
+      );
+      evidenceScopes.add(id);
+      if (!lost.has(key)) continue;
+      scope.evidence ??= { sqlite: [], ours: [], theirs: [] };
+      for (const [side, entries] of [
+        ["sqlite", saved],
+        ["ours", ours],
+        ["theirs", theirs],
+      ] as const) {
+        for (const entry of entries.values()) {
+          const description = entry.description ?? entry.label;
+          if (
+            entry.field === proof.field &&
+            !scope.evidence[side].includes(description)
+          ) {
+            scope.evidence[side].push(description);
+          }
+        }
+      }
+    }
+
+    const evidence = {
+      added: addedProofs.map(([, proof]) => proof.label),
+      removed: removedProofs.map(([, proof]) => proof.label),
+    };
     if (
       !differences.length &&
       !evidence.added.length &&
       !evidence.removed.length
     )
       continue;
-    const row = change.target.kind === "row";
-    const status =
-      removesLocalProof ||
-      differences.some((field) => field.status === "CONFLICT")
-        ? "CONFLICT"
-        : row && !change.before?.row
-          ? "ADDED"
-          : row && !change.after?.row
-            ? "REMOVED"
-            : differences.some((field) => field.status !== "UNCHANGED") ||
-                evidence.added.length ||
-                evidence.removed.length
-              ? "MODIFIED"
-              : "UNCHANGED";
-    groups.push({
+    for (const field of differences)
+      field.conflictId = fieldScopes.get(field.field);
+    const group: ImportDiffGroup = {
       key: change.id,
       category: change.group,
       label: row
         ? change.label
         : (differences[0]?.label ?? labels[change.label] ?? change.label),
-      collection: change.target.collection,
+      collection: target.collection,
       fields: differences,
       evidence,
-      status,
+      conflictIds: [...new Set(fieldScopes.values())],
+      status: added ? "ADDED" : removed ? "REMOVED" : "UNCHANGED",
+    };
+    groupScopes.set(group, {
+      changed: changedScopes,
+      evidenceChanged: evidenceScopes,
     });
+    groups.push(group);
   }
 
+  const conflicts = new Map<string, ImportConflict>();
+  const contested = [...scopes].filter(([, scope]) => scope.conflict);
+  const version = contested.length ? await fingerprint() : "";
+  const kept = new Map<StoredReviewChange, Set<string> | null>();
+  for (const [id, scope] of contested) {
+    const choice = resolutions?.[id];
+    const side = choice?.fingerprint === version ? choice.side : undefined;
+    conflicts.set(id, {
+      id,
+      objectId: preview.id,
+      label: scope.label,
+      fingerprint: version,
+      side,
+      stale: !!choice && !side,
+      evidence: scope.evidence,
+    });
+    if (side !== "ours") continue;
+    for (const [change, fields] of scope.parts) {
+      if (fields === null) kept.set(change, null);
+      else if (kept.get(change) !== null) {
+        const existingFields = kept.get(change) ?? new Set<string>();
+        for (const field of fields) existingFields.add(field);
+        kept.set(change, existingFields);
+      }
+    }
+  }
+
+  let fieldsChanged = 0;
+  for (const group of groups) {
+    const { changed, evidenceChanged } = groupScopes.get(group)!;
+    group.conflictIds = group.conflictIds.filter((id) => conflicts.has(id));
+    for (const field of group.fields) {
+      const scopeId = field.conflictId;
+      const conflict = scopeId ? conflicts.get(scopeId) : undefined;
+      field.conflictId = conflict?.id;
+      if (conflict) field.showCommitted = true;
+      if (field.status !== "UNCHANGED" && conflict?.side !== "ours")
+        fieldsChanged++;
+      if (conflict && !conflict.side) field.status = "CONFLICT";
+      if (conflict?.side === "ours") field.status = "UNCHANGED";
+    }
+    if (group.conflictIds.some((id) => !conflicts.get(id)?.side)) {
+      group.status = "CONFLICT";
+    } else {
+      const applied = [...changed, ...evidenceChanged].some(
+        (id) => conflicts.get(id)?.side !== "ours",
+      );
+      if (!applied) group.status = "UNCHANGED";
+      else if (group.status === "UNCHANGED") group.status = "MODIFIED";
+    }
+  }
+
+  keepImportChanges(proposed, current, kept);
+  const unresolved = [...conflicts.values()].filter(
+    (entry) => !entry.side,
+  ).length;
   return {
     id: preview.id,
     ...(existing
       ? { targetId: existing.id, targetLabel: BurbotCore.displayName(existing) }
       : {}),
-    status: collisions
+    status: unresolved
       ? "CONFLICT"
       : !existing
         ? "NEW"
@@ -329,11 +716,13 @@ export function compareImportObject(
           : "UNCHANGED",
     fieldsChanged,
     groups,
-    issues: collisions
+    issues: unresolved
       ? [
-          `Import nadpisałby lokalne zmiany w View (${collisions}). Porównaj je z wartościami zapisanymi w SQLite.`,
+          `Import nadpisałby lokalne zmiany w View (${unresolved}). Wybierz wartości do zachowania.`,
         ]
       : [],
+    conflicts: [...conflicts.values()],
+    structuralIssues: [],
   };
 }
 
@@ -345,14 +734,7 @@ export function displayImportDiffValue(
   if (!hasValue(value)) return "Nie ustawiono";
   if (field.format) return BurbotCore.formatValue(value, field.format, state);
   if (typeof value === "boolean") return value ? "Tak" : "Nie";
-  if (
-    [
-      "operatorId",
-      "service_category_id",
-      "original_file_source_id",
-      "source_file_source_ids",
-    ].includes(field.field)
-  ) {
+  if (referenceFields.has(field.field)) {
     const titles = (Array.isArray(value) ? value : [value]).map((id) => {
       const object = state.objects.find((entry) => entry.id === id);
       const file = state.fileSources?.find((entry) => entry.id === id);

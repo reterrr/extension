@@ -11,6 +11,20 @@ import {
 
 const root = resolve(import.meta.dirname, "..");
 const host = "https://burbot.test";
+const sqliteInfo = "http://127.0.0.1:8765/info";
+const sqliteAtRevision = (revision) => (route) =>
+  route.fulfill({
+    json: {
+      engine: "sqlite-file",
+      schemaVersion: 1,
+      bytes: 0,
+      path: "test.sqlite",
+      revision,
+      objects: 4,
+      rules: 0,
+    },
+    headers: { "access-control-allow-origin": "*" },
+  });
 const storage = await build({
   stdin: {
     resolveDir: root,
@@ -38,6 +52,7 @@ async function launch(t) {
         });
   t.after(() => browser.close());
   const context = await browser.newContext();
+  await context.route(sqliteInfo, sqliteAtRevision(state.revision));
   await context.addInitScript({
     content:
       storage.outputFiles[0].text + "\nglobalThis.ApprovalTest = ApprovalTest;",
@@ -217,9 +232,9 @@ test("bulk persistence migrates active reviews and rolls back either write, with
   assert.deepEqual(errors, []);
 });
 
-test("Import Review shows before/after, requires bulk confirmation and publishes one View update", async (t) => {
-  const context = await launch(t);
+async function openImportPanel(context) {
   const page = await context.newPage();
+  page.setDefaultTimeout(15000);
   await page.setViewportSize({ width: 650, height: 900 });
   const content = {
     ".html": "text/html",
@@ -247,8 +262,14 @@ test("Import Review shows before/after, requires bulk confirmation and publishes
       ");",
   });
   await page.goto(`${host}/sidepanel.html`);
-  await page.getByRole("button", { name: /^Import$/ }).click();
+  await page.getByTitle("Import · Alt+3").click();
   await page.locator(".import-review-shell").waitFor({ timeout: 10000 });
+  return page;
+}
+
+test("Import Review shows before/after, requires bulk confirmation and publishes one View update", async (t) => {
+  const context = await launch(t);
+  const page = await openImportPanel(context);
   const input = {
     version: 1,
     offset_unit: "unicode_codepoint",
@@ -351,4 +372,201 @@ test("Import Review shows before/after, requires bulk confirmation and publishes
     await page.locator('.import-change-badge[data-status="APPROVED"]').count(),
     2,
   );
+});
+
+test("resolutions survive reopening, require fresh approval after changes, and apply all eleven conflicts to View", async (t) => {
+  const context = await launch(t);
+  const page = await openImportPanel(context);
+  const fields = {
+    status: ["OGLOSZONY", "AKTYWNY", "PLANOWANY"],
+    year: [2025, 2026, 2027],
+    sequence_number: [1, 2, 3],
+    external_number: ["Zapisany nabór", "Lokalny nabór", "Importowany nabór"],
+    source_number: ["SQLite", "View", "Import"],
+    notes: ["Zapisane notatki", "Lokalne notatki", "Importowane notatki"],
+    funding_conditions: [
+      "Zapisane finansowanie",
+      "Lokalne finansowanie",
+      "Importowane finansowanie",
+    ],
+    application_instructions: [
+      "Zapisane instrukcje",
+      "Lokalne instrukcje",
+      "Importowane instrukcje",
+    ],
+    eligible_entities: [
+      "Zapisane podmioty",
+      "Lokalne podmioty",
+      "Importowane podmioty",
+    ],
+    dataRozpoczeciaOd: ["2027-01-01", "2027-01-02", "2027-01-03"],
+    dataZakonczeniaDo: ["2027-02-01", "2027-02-02", "2027-02-03"],
+  };
+  const values = (side) =>
+    Object.fromEntries(
+      Object.entries(fields).map(([field, entries]) => [field, entries[side]]),
+    );
+  const committed = structuredClone(state);
+  Object.assign(
+    committed.objects.find((row) => row.id === "call").values,
+    values(0),
+  );
+  const working = structuredClone(committed);
+  Object.assign(
+    working.objects.find((row) => row.id === "call").values,
+    values(1),
+    { continuous: true },
+  );
+  working.objects.find((row) => row.id === "project").values.name =
+    "Niezależna lokalna edycja";
+  await page.evaluate(
+    async ({ committed, working }) => {
+      const now = new Date().toISOString();
+      await ApprovalTest.writeActiveDraft({
+        id: "local-draft",
+        createdAt: now,
+        updatedAt: now,
+        baseRevision: committed.revision,
+        baseState: committed,
+        workingState: working,
+        stagedObjectIds: [],
+      });
+    },
+    { committed, working },
+  );
+  await page.locator("#import-file").setInputFiles({
+    name: "conflicting-ai.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify({
+        format: "burbot-ai-import",
+        version: 1,
+        objects: [{ key: "call", type: "recruitment", data: values(2) }],
+      }),
+    ),
+  });
+
+  const progress = (resolved) =>
+    page.getByText(`Rozwiązano ${resolved} z 11 konfliktów`, { exact: true });
+  await progress(0).waitFor();
+  const status = page
+    .locator(".import-diff-field")
+    .filter({ hasText: "Status naboru" });
+  for (const label of [
+    "SQLite",
+    "Ours",
+    "Theirs",
+    "Ogłoszony",
+    "Aktywny",
+    "Planowany",
+  ]) {
+    await status.getByText(label, { exact: true }).waitFor();
+  }
+  await status.getByRole("button", { name: "Keep ours", exact: true }).click();
+  await progress(1).waitFor();
+  await page.getByRole("checkbox", { name: /Zaznacz konflikt Rok/ }).check();
+  await page
+    .getByRole("checkbox", { name: /Zaznacz konflikt Numer kolejny/ })
+    .check();
+  await page
+    .getByLabel("Decyzja dla zaznaczonych konfliktów")
+    .selectOption("theirs");
+  await page
+    .getByRole("button", { name: "Resolve selected conflicts" })
+    .click();
+  await progress(3).waitFor();
+  await page.reload();
+  await page.getByTitle("Import · Alt+3").click();
+  await progress(3).waitFor();
+  assert.equal(
+    await status
+      .getByRole("button", { name: "Keep ours" })
+      .getAttribute("aria-pressed"),
+    "true",
+  );
+
+  await page.getByRole("button", { name: "Akceptuj wszystkie (1)" }).click();
+  const summary = page.getByRole("dialog", { name: "Podsumowanie importu" });
+  const confirm = summary.getByRole("button", {
+    name: "Akceptuj wszystkie",
+    exact: true,
+  });
+  await summary.waitFor();
+  assert.equal(await confirm.isDisabled(), true);
+  await summary.getByRole("button", { name: "Resolve all as ours" }).click();
+  await progress(11).waitFor();
+  await summary.getByRole("button", { name: "Resolve all as theirs" }).click();
+  await page.waitForFunction(() => {
+    const button = [...document.querySelectorAll("dialog button")].find(
+      (item) => item.textContent.trim() === "Akceptuj wszystkie",
+    );
+    return button && !button.disabled;
+  });
+
+  const sqliteChanged = sqliteAtRevision(committed.revision + 1);
+  await context.route(sqliteInfo, sqliteChanged);
+  await confirm.click();
+  await summary
+    .getByRole("alert")
+    .filter({ hasText: /SQLite zmieniły się/ })
+    .waitFor();
+  await context.unroute(sqliteInfo, sqliteChanged);
+  const refresh = summary.getByRole("button", { name: "Odśwież porównanie" });
+  await refresh.click();
+  await page.waitForFunction(() => {
+    const button = [...document.querySelectorAll("dialog button")].find(
+      (item) => item.textContent.trim() === "Akceptuj wszystkie",
+    );
+    return button && !button.disabled;
+  });
+
+  await page.evaluate(async () => {
+    const { draft } = await ApprovalTest.readImportApprovalState();
+    draft.workingState.objects.find((row) => row.id === "call").values.notes =
+      "Jeszcze nowsza edycja View";
+    await ApprovalTest.writeActiveDraft(draft);
+  });
+  await confirm.click();
+  await summary
+    .getByRole("alert")
+    .filter({ hasText: /View lub import zmieniły się/ })
+    .waitFor();
+  await refresh.click();
+  await progress(0).waitFor();
+  assert.equal(await confirm.isDisabled(), true);
+  const before = await page.evaluate(async () => {
+    const { draft, session } = await ApprovalTest.readImportApprovalState();
+    return [
+      draft.workingState.objects.find((row) => row.id === "call").values.notes,
+      ...Object.values(session.statusByObjectId),
+    ];
+  });
+  assert.deepEqual(before, ["Jeszcze nowsza edycja View", "PENDING"]);
+  await summary.getByRole("button", { name: "Resolve all as theirs" }).click();
+  await progress(11).waitFor();
+  await confirm.click();
+  await page.getByText(/Zatwierdzono w View/).waitFor();
+
+  const final = await page.evaluate(async () => {
+    const { draft, session } = await ApprovalTest.readImportApprovalState();
+    return {
+      approved: Object.values(session.statusByObjectId),
+      saved: draft.baseState.objects.find((row) => row.id === "call").values,
+      view: draft.workingState.objects.find((row) => row.id === "call").values,
+      project: draft.workingState.objects.find((row) => row.id === "project")
+        .values.name,
+      commits: window.__uiMessages.filter(
+        (message) =>
+          message.type === "BURBOT_COMMIT" && message.op === "COMMIT",
+      ).length,
+    };
+  });
+  assert.deepEqual(final.approved, ["APPROVED"]);
+  for (const [field, [saved, , imported]] of Object.entries(fields)) {
+    assert.equal(final.saved[field], saved);
+    assert.equal(final.view[field], imported);
+  }
+  assert.equal(final.view.continuous, true);
+  assert.equal(final.project, "Niezależna lokalna edycja");
+  assert.equal(final.commits, 0);
 });

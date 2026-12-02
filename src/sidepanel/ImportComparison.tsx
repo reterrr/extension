@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
   displayImportDiffValue,
+  type ImportConflict,
   type ImportObjectDiff,
   type ImportValueStatus,
 } from "../shared/import/approvalDiff";
 import type { BulkImportSummary } from "../shared/import/bulkApproval";
+import type { ImportConflictSide } from "../shared/types/importReview";
 import type { LegacyStorageState } from "../shared/types/legacy-storage";
 
 const valueStatus: Record<ImportValueStatus, string> = {
@@ -35,25 +37,222 @@ function Value({ value }: { value: string }) {
   );
 }
 
+type ResolveConflicts = (
+  conflicts: ImportConflict[],
+  side: ImportConflictSide,
+) => void;
+
+interface ConflictActions {
+  disabled: boolean;
+  selectedConflicts: ReadonlySet<string>;
+  onResolve: ResolveConflicts;
+}
+
+export function ImportConflictBatchControls({
+  conflicts,
+  disabled,
+  selectedConflicts,
+  onResolve,
+}: ConflictActions & { conflicts: ImportConflict[] }) {
+  const [side, setSide] = useState<ImportConflictSide | "">("");
+  if (!conflicts.length) return null;
+  const selected = conflicts.filter(({ id }) => selectedConflicts.has(id));
+  const resolved = conflicts.filter((conflict) => conflict.side).length;
+  return (
+    <section
+      className="import-conflict-batch"
+      aria-label="Rozwiązywanie konfliktów"
+    >
+      <p role="status">
+        Rozwiązano {resolved} z {conflicts.length} konfliktów
+      </p>
+      <div className="import-conflict-actions">
+        <button
+          type="button"
+          className="text-button"
+          disabled={disabled || conflicts.every((item) => item.side === "ours")}
+          onClick={() => onResolve(conflicts, "ours")}
+        >
+          Resolve all as ours
+        </button>
+        <button
+          type="button"
+          className="text-button"
+          disabled={
+            disabled || conflicts.every((item) => item.side === "theirs")
+          }
+          onClick={() => onResolve(conflicts, "theirs")}
+        >
+          Resolve all as theirs
+        </button>
+      </div>
+      {!!selected.length && (
+        <div className="import-conflict-actions">
+          <select
+            aria-label="Decyzja dla zaznaczonych konfliktów"
+            value={side}
+            disabled={disabled}
+            onChange={(event) =>
+              setSide(event.currentTarget.value as ImportConflictSide | "")
+            }
+          >
+            <option value="">Wybierz dla {selected.length} zaznaczonych</option>
+            <option value="ours">Keep ours</option>
+            <option value="theirs">Take theirs</option>
+          </select>
+          <button
+            type="button"
+            className="text-button"
+            disabled={disabled || !side}
+            onClick={() => {
+              if (side) onResolve(selected, side);
+            }}
+          >
+            Resolve selected conflicts
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ConflictControls({
+  conflict,
+  disabled,
+  selected,
+  onSelect,
+  onResolve,
+}: {
+  conflict: ImportConflict;
+  disabled: boolean;
+  selected: boolean;
+  onSelect: (id: string, selected: boolean) => void;
+  onResolve: ResolveConflicts;
+}) {
+  return (
+    <div
+      className="import-conflict-controls"
+      role="group"
+      aria-label={conflict.label}
+      data-resolution={conflict.side ?? "unresolved"}
+    >
+      {conflict.evidence && (
+        <dl aria-label="Dowody powiązane z konfliktem">
+          {(
+            [
+              ["SQLite", "sqlite"],
+              ["Ours", "ours"],
+              ["Theirs", "theirs"],
+            ] as const
+          ).map(([label, side]) => (
+            <div key={side}>
+              <dt>{label} · dowody</dt>
+              <dd>
+                <Value
+                  value={conflict.evidence?.[side].join("\n") || "Brak dowodów"}
+                />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <div className="import-conflict-actions">
+        <label>
+          <input
+            type="checkbox"
+            aria-label={`Zaznacz konflikt ${conflict.label}`}
+            checked={selected}
+            disabled={disabled}
+            onChange={(event) =>
+              onSelect(conflict.id, event.currentTarget.checked)
+            }
+          />{" "}
+          Zaznacz konflikt
+        </label>
+        <button
+          type="button"
+          className="text-button"
+          aria-pressed={conflict.side === "ours"}
+          disabled={disabled}
+          onClick={() => onResolve([conflict], "ours")}
+        >
+          Keep ours
+        </button>
+        <button
+          type="button"
+          className="text-button"
+          aria-pressed={conflict.side === "theirs"}
+          disabled={disabled}
+          onClick={() => onResolve([conflict], "theirs")}
+        >
+          Take theirs
+        </button>
+      </div>
+      <small role="status">
+        {conflict.stale
+          ? "Porównanie się zmieniło. Wybierz ponownie."
+          : conflict.side === "ours"
+            ? "Rozwiązano · zachowano View"
+            : conflict.side === "theirs"
+              ? "Rozwiązano · wybrano import"
+              : "Wymaga decyzji"}
+      </small>
+    </div>
+  );
+}
+
 export function ImportObjectComparison({
   comparison,
   current,
   proposed,
   committed,
-}: {
+  disabled,
+  selectedConflicts,
+  onSelect,
+  onResolve,
+}: ConflictActions & {
   comparison: ImportObjectDiff;
   current: LegacyStorageState;
   proposed: LegacyStorageState;
   committed: LegacyStorageState;
+  onSelect: (id: string, selected: boolean) => void;
 }) {
   const [showUnchanged, setShowUnchanged] = useState(false);
   const showAll = showUnchanged || comparison.status === "UNCHANGED";
   const categories = new Map<string, typeof comparison.groups>();
+  const conflicts = new Map(
+    comparison.conflicts.map((conflict) => [conflict.id, conflict]),
+  );
+  const conflictFieldCounts = new Map<string, number>();
   for (const group of comparison.groups) {
-    if (!showAll && group.status === "UNCHANGED") continue;
+    for (const field of group.fields) {
+      if (field.conflictId)
+        conflictFieldCounts.set(
+          field.conflictId,
+          (conflictFieldCounts.get(field.conflictId) ?? 0) + 1,
+        );
+    }
+    if (!showAll && group.status === "UNCHANGED" && !group.conflictIds.length)
+      continue;
     const items = categories.get(group.category);
     if (items) items.push(group);
     else categories.set(group.category, [group]);
+  }
+  const rendered = new Set<string>();
+  function resolution(id: string) {
+    const conflict = conflicts.get(id);
+    if (!conflict || rendered.has(id)) return null;
+    rendered.add(id);
+    return (
+      <ConflictControls
+        key={id}
+        conflict={conflict}
+        disabled={disabled}
+        selected={selectedConflicts.has(id)}
+        onSelect={onSelect}
+        onResolve={onResolve}
+      />
+    );
   }
 
   return (
@@ -106,6 +305,7 @@ export function ImportObjectComparison({
                 .filter(
                   (field) =>
                     showAll ||
+                    field.conflictId ||
                     field.status !== "UNCHANGED" ||
                     group.evidence.added.length ||
                     group.evidence.removed.length,
@@ -136,7 +336,7 @@ export function ImportObjectComparison({
                         </div>
                       )}
                       <div>
-                        <dt>{field.showCommitted ? "Było w View" : "Było"}</dt>
+                        <dt>{field.showCommitted ? "Ours" : "Było"}</dt>
                         <dd>
                           <Value
                             value={displayImportDiffValue(
@@ -148,25 +348,33 @@ export function ImportObjectComparison({
                         </dd>
                       </div>
                       <div>
-                        <dt>Będzie</dt>
+                        <dt>{field.showCommitted ? "Theirs" : "Będzie"}</dt>
                         <dd>
                           <Value
-                            value={displayImportDiffValue(
-                              field.after,
-                              field,
-                              proposed,
-                            )}
+                            value={
+                              field.proposedLabel ??
+                              displayImportDiffValue(
+                                field.after,
+                                field,
+                                proposed,
+                              )
+                            }
                           />
                         </dd>
                       </div>
                     </dl>
+                    {field.conflictId &&
+                      conflictFieldCounts.get(field.conflictId) === 1 &&
+                      resolution(field.conflictId)}
                   </div>
                 ))}
               {(group.evidence.added.length > 0 ||
                 group.evidence.removed.length > 0) && (
                 <details className="import-diff-evidence">
                   <summary>
-                    Dowody i źródła{" "}
+                    {group.conflictIds.length
+                      ? "Proponowane dowody i źródła"
+                      : "Dowody i źródła"}{" "}
                     {group.evidence.added.length
                       ? `+${group.evidence.added.length}`
                       : ""}{" "}
@@ -183,6 +391,9 @@ export function ImportObjectComparison({
                     ))}
                   </ul>
                 </details>
+              )}
+              {group.conflictIds.map((id) =>
+                conflictFieldCounts.get(id) !== 1 ? resolution(id) : null,
               )}
             </article>
           ))}
@@ -202,6 +413,7 @@ export function BulkImportDialog({
   onConfirm,
   onInspect,
   onRetry,
+  resolutionControls,
 }: {
   summary?: BulkImportSummary;
   conflicts: { id: string; label: string; issues: string[] }[];
@@ -212,6 +424,7 @@ export function BulkImportDialog({
   onConfirm: () => void;
   onInspect: (id: string) => void;
   onRetry: () => void;
+  resolutionControls?: React.ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [visibleConflicts, setVisibleConflicts] = useState(20);
@@ -230,6 +443,7 @@ export function BulkImportDialog({
         ["Wymagania dokumentowe", summary.documents],
         ["Przypisania geograficzne", summary.geography],
         ["Zablokowane obiekty", summary.blocked],
+        ["Konflikty wymagające decyzji", summary.unresolvedConflicts],
       ] as const)
     : [];
   return (
@@ -260,6 +474,7 @@ export function BulkImportDialog({
           ))}
         </dl>
       )}
+      {resolutionControls}
       {conflicts.length > 0 && (
         <section
           className="import-bulk-conflicts"
@@ -326,7 +541,13 @@ export function BulkImportDialog({
         <button
           type="button"
           className="primary"
-          disabled={busy || !!error || !summary?.pending || !!summary.blocked}
+          disabled={
+            busy ||
+            !!progress ||
+            !!error ||
+            !summary?.pending ||
+            !!summary.blocked
+          }
           onClick={onConfirm}
         >
           {busy ? "Zatwierdzanie…" : "Akceptuj wszystkie"}
