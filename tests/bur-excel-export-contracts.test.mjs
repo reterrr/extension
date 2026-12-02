@@ -7,23 +7,6 @@ import {
 } from "../scripts/db/bur-excel-export.mjs";
 import { buildXlsxWorkbook } from "../scripts/db/xlsx.mjs";
 
-const geographySource = `
-export enum Wojewodztwo {
-  PODKARPACKIE = "podkarpackie",
-  DOLNOSLASKIE = "dolnośląskie",
-}
-export enum Powiat {
-  PODKARPACKIE_RZESZOWSKI = "podkarpackie|powiat|rzeszowski",
-}
-export enum MiastoNaPrawachPowiatu {
-  DOLNOSLASKIE_MIASTO_WROCLAW = "dolnośląskie|miasto|Wrocław",
-}
-export enum Gmina {
-  PODKARPACKIE_RZESZOWSKI_TRZEBOWNISKO_WIEJSKA = "1816132",
-  DOLNOSLASKIE_WROCLAW_WROCLAW_MIEJSKA = "0264011",
-}
-`;
-
 function snapshot() {
   return {
     state: {
@@ -149,14 +132,16 @@ function snapshot() {
           operatorId: "OP_1",
           type: "WOJEWODZTWO",
           role: "OBEJMUJE",
-          value: "podkarpackie",
+          name: "podkarpackie",
+          terytCode: "18",
         },
         {
           id: "GNAB_1",
           objectId: "NAB_1",
           type: "GMINA",
           role: "OBEJMUJE",
-          value: "1816132",
+          name: "Trzebownisko",
+          terytCode: "1816132",
           operatorId: "OP_1",
         },
         {
@@ -164,7 +149,8 @@ function snapshot() {
           objectId: "NAB_1",
           type: "GMINA",
           role: "WYKLUCZA",
-          value: "0264011",
+          name: "Wrocław",
+          terytCode: "0264011",
           operatorId: "OP_1",
         },
       ],
@@ -257,7 +243,7 @@ function snapshot() {
 }
 
 test("BUR Excel export keeps complete business data and relations", () => {
-  const sheets = buildBurSheets(snapshot(), geographySource);
+  const sheets = buildBurSheets(snapshot());
   assert.deepEqual(
     sheets.map((sheet) => sheet.name),
     [
@@ -432,8 +418,35 @@ test("BUR Excel export keeps complete business data and relations", () => {
 
 test("XLSX builder returns a ZIP-based workbook payload", () => {
   const workbook = buildXlsxWorkbook(
-    buildBurSheets(snapshot(), geographySource),
+    buildBurSheets(snapshot()),
   );
   assert.equal(workbook.subarray(0, 2).toString("ascii"), "PK");
   assert.ok(workbook.length > 1000);
+});
+
+test("Excel geography uses text identifiers, official names, and both assignment roles", () => {
+  const example = snapshot();
+  example.state.geographies.push({
+    id: "GPR_EXCLUDE",
+    objectId: "PR_1",
+    operatorId: "OP_1",
+    type: "POLSKA",
+    role: "WYKLUCZA",
+    name: "Polska",
+    terytCode: null,
+  });
+  const sheets = new Map(buildBurSheets(example).map((sheet) => [sheet.name, sheet]));
+  const rows = (name) => {
+    const { rows, headers } = sheets.get(name);
+    return rows.map((row) => Object.fromEntries(headers.map((field, index) => [field, row[index]])));
+  };
+  const geography = rows("Geografia_Slownik");
+  const wroclaw = geography.find((entry) => entry.teryt_code === "0264011");
+  assert.equal(wroclaw.nazwa, "Wrocław");
+  assert.equal(geography.find((entry) => entry.geo_id === wroclaw.parent_geo_id).teryt_code, "0264");
+  const polska = geography.find((entry) => entry.geo_typ === "polska");
+  assert.equal(polska.teryt_code, null);
+  const links = rows("Geografia_Projekty");
+  assert.deepEqual(links.map((entry) => [entry.operator_id, entry.typ]), [["OP_1", "include"], ["OP_1", "exclude"]]);
+  assert.equal(links[1].geo_id, polska.geo_id);
 });

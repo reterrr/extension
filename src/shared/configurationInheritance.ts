@@ -1,3 +1,4 @@
+import { geographyFields, geographyKey } from "./domain/geography.js";
 import type {
   LegacyStorageState,
   LegacyStoredGeography,
@@ -78,8 +79,8 @@ function projectForRecruitment(
   );
 }
 
-function geographyKey(row: Pick<LegacyStoredGeography, "type" | "role" | "value">): string {
-  return [row.type, row.role, row.value].join("\u001f");
+function inheritedGeographyKey(row: LegacyStoredGeography): string {
+  return `${row.role}:${geographyKey(row)}`;
 }
 
 export function fundingMetadataInheritanceStatus(
@@ -336,13 +337,14 @@ export function geographyInheritanceStatus(
       .map((row) => row.copiedFromGeographyId)
       .filter((value): value is string => typeof value === "string" && !!value),
   );
-  const existingKeys = new Set(recruitmentGeographies.map(geographyKey));
+  const existingKeys = new Set(recruitmentGeographies.map(inheritedGeographyKey));
 
-  const pendingGeographies = projectGeographies.filter(
-    (row) =>
-      !copiedSourceIds.has(row.id) &&
-      !existingKeys.has(geographyKey(row)),
-  );
+  const pendingGeographies = projectGeographies.filter((row) => {
+    const key = inheritedGeographyKey(row);
+    if (copiedSourceIds.has(row.id) || existingKeys.has(key)) return false;
+    existingKeys.add(key);
+    return true;
+  });
 
   return {
     project,
@@ -441,9 +443,8 @@ export function copyProjectGeographiesToRecruitment(
       id: idFactory(),
       objectId: recruitment.id,
       operatorId,
-      type: source.type,
+      ...geographyFields(source),
       role: source.role,
-      value: source.value,
       copiedFromProjectId: status.project!.id,
       copiedFromGeographyId: source.id,
       copiedAt: now,

@@ -1,3 +1,4 @@
+import { geographyEvidenceField, geographyFields } from "../domain/geography.js";
 const FILE_METADATA_FIELDS = [
   "display_name",
   "purpose",
@@ -589,11 +590,10 @@ export function createPortableExport({
           : undefined;
         return {
           key: keys.get(String(row.id)),
-          type: row.type,
+          ...geographyFields(row),
           role: row.role,
-          value: row.value,
           ...(operatorReference ? { operator: operatorReference } : {}),
-          ...targetEvidence(object, "geography", row.id, { value: row.value }),
+          ...targetEvidence(object, "geography", row.id, { [geographyEvidenceField]: row.name }),
         };
       });
     }

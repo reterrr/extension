@@ -1,3 +1,4 @@
+import { geographyEvidenceField, geographyFields, geographyKey } from "./geography.js";
 import { migrateRuleSelector } from "../selectors/migration.js";
 import { newSelectorUuid } from "../selectors/uuid.js";
 
@@ -242,15 +243,6 @@ import { newSelectorUuid } from "../selectors/uuid.js";
     return alias ? String(alias[1]) : text;
   }
 
-  function geographyEntry(value) {
-    const text = clean(value).toLowerCase();
-    return globalThis.BurbotGeography?.catalog?.find(
-      (entry) =>
-        String(entry.value).toLowerCase() === text ||
-        String(entry.label).toLowerCase() === text,
-    );
-  }
-
   function coerceField(raw, definition, state) {
     const rawText = String(raw ?? "");
     let text = clean(raw);
@@ -278,9 +270,9 @@ import { newSelectorUuid } from "../selectors/uuid.js";
     }
 
     if (type === "geography") {
-      const entry = geographyEntry(text);
-      if (!entry) throw Error("Choose a geography value from search results.");
-      return entry.value;
+      if (!definition.geography || !globalThis.BurbotGeography)
+        throw Error("Choose a geography value from search results.");
+      return globalThis.BurbotGeography.confirm(definition.geography, text);
     }
 
     if (type === "boolean") {
@@ -343,8 +335,6 @@ import { newSelectorUuid } from "../selectors/uuid.js";
       const object = state.objects.find((o) => o.id === value);
       return object ? displayName(object) : "Projekt niedostępny";
     }
-    if (definition.type === "geography")
-      return geographyEntry(value)?.label || String(value);
     if (definition.options?.[value]) return definition.options[value];
     if (definition.aliases?.[value]) {
       const current = definition.aliases[value];
@@ -394,11 +384,18 @@ import { newSelectorUuid } from "../selectors/uuid.js";
 
     if (target && target.kind !== "object") {
       if (target.kind === "geography") {
-        values = (state.geographies || []).find(
+        const geography = (state.geographies || []).find(
           (row) => row.id === target.id && row.objectId === object.id,
         );
-        fields = globalThis.BurbotGeography?.fields;
-        if (!values) throw Error("Geography entry no longer exists.");
+        if (!geography) throw Error("Geography entry no longer exists.");
+        const definition = globalThis.BurbotGeography?.fields[geographyEvidenceField];
+        if (field !== geographyEvidenceField || !definition) throw Error("Unknown field.");
+        // Capture and comparison share the existing field key. Applying a
+        // selector only changes its evidence, never the selected area.
+        return {
+          values: { [geographyEvidenceField]: geography.name },
+          definition: { ...definition, geography },
+        };
       } else if (target.kind === "operator_contact") {
         if (object.type !== "operator" || !globalThis.BurbotSchema.operator?.contacts)
           throw Error("Kontakty są dostępne tylko dla operatorów.");
@@ -917,9 +914,10 @@ import { newSelectorUuid } from "../selectors/uuid.js";
           throw Error("Unknown geography type.");
         if (!own(globalThis.BurbotGeography.roles, message.geographyRole))
           throw Error("Unknown geography role.");
-        const entry = geographyEntry(message.value);
-        if (!entry || entry.type !== message.geographyType)
-          throw Error("Choose a geography value matching the selected type.");
+        const geography = globalThis.BurbotGeography.resolve({
+          ...message.geography,
+          type: message.geographyType,
+        });
         const rows = (state.geographies ||= []);
         const operatorId = clean(message.operatorId);
         if (!operatorId)
@@ -936,9 +934,8 @@ import { newSelectorUuid } from "../selectors/uuid.js";
           rows.some(
             (row) =>
               row.objectId === object.id &&
-              row.type === message.geographyType &&
               row.role === message.geographyRole &&
-              row.value === entry.value &&
+              geographyKey(row) === geographyKey(geography) &&
               row.operatorId === operatorId,
           )
         )
@@ -946,14 +943,13 @@ import { newSelectorUuid } from "../selectors/uuid.js";
         rows.push({
           id: uuid(),
           objectId: object.id,
-          type: message.geographyType,
+          ...geographyFields(geography),
           role: message.geographyRole,
-          value: entry.value,
           operatorId,
         });
         object.updatedAt = now;
       } else if (message.op === "REMOVE_GEOGRAPHY") {
-        fieldContext(state, object, "value", {
+        fieldContext(state, object, geographyEvidenceField, {
           kind: "geography",
           id: message.geographyId,
         });

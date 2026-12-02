@@ -120,11 +120,14 @@ async function loadRemoteState(): Promise<LegacyStorageState | null> {
   return value;
 }
 
-async function saveRemoteState(state: LegacyStorageState): Promise<void> {
+async function saveRemoteState(state: LegacyStorageState, expectedRevision?: number): Promise<void> {
   assertLegacyState(state);
   const response = await request("/state", {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(expectedRevision !== undefined ? { "If-Match": `"${expectedRevision}"` } : {}),
+    },
     body: JSON.stringify(state),
   });
   if (!response.ok) throw new Error(await readError(response));
@@ -149,9 +152,11 @@ export async function loadState(): Promise<LegacyStorageState> {
 
   if (legacy) {
     assertLegacyState(legacy);
-    await saveRemoteState(legacy);
-    await writeLegacyMirror(legacy);
-    return legacy;
+    const { convertStoredGeographies } = await import("../domain/geographyCatalog.js");
+    const canonical = convertStoredGeographies(legacy);
+    await saveRemoteState(canonical);
+    await writeLegacyMirror(canonical);
+    return canonical;
   }
 
   const empty = emptyState();
@@ -165,7 +170,7 @@ export async function loadState(): Promise<LegacyStorageState> {
  * Interactive workspace edits should go through a draft commit instead.
  */
 export async function saveState(state: LegacyStorageState): Promise<void> {
-  await saveRemoteState(state);
+  await saveRemoteState(state, state.revision - 1);
   await writeLegacyMirror(state);
   await publishUiState(state);
 }
@@ -184,7 +189,7 @@ export async function commitState(
   const currentRevision = current?.revision ?? 0;
   if (currentRevision !== baseRevision) {
     throw new Error(
-      `Commit conflict: SQLite is at revision ${currentRevision}, while this commit started from revision ${baseRevision}.`,
+      `Commit conflict: SQLite is at revision ${currentRevision}, while this commit started from revision ${baseRevision}. Export the View before closing it to keep its changes.`,
     );
   }
 

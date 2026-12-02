@@ -1464,7 +1464,6 @@ browser.runtime.onMessage.addListener((message: unknown, sender) => {
       }
 
       if (message.op === "DISCARD") {
-        await requireDraft();
         await clearActiveDraft();
         const committed = await loadState();
         await publishUiState(committed);

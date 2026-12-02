@@ -531,7 +531,8 @@ test("FundPilot recruitment export keeps the complete portable business dataset 
         operatorId: "OP_1",
         type: "WOJEWODZTWO",
         role: "OBEJMUJE",
-        value: "podkarpackie",
+        name: "podkarpackie",
+        terytCode: "18",
       },
     ],
     fileSources: [
@@ -659,7 +660,8 @@ test("FundPilot recruitment export keeps the complete portable business dataset 
     "Doradztwo",
   );
 
-  assert.equal(recruitment.geographies[0].value, "podkarpackie");
+  assert.equal(recruitment.geographies[0].name, "podkarpackie");
+  assert.equal(recruitment.geographies[0].terytCode, "18");
   assert.equal(recruitment.geographies[0].operator, "Operator Test");
 
   const application = recruitment.documentRequirements.find(
@@ -958,21 +960,33 @@ test("recruitment RoundImport ZIP plan matches the strict V5 manifest contract",
         objectId: "recruitment-1",
         type: "WOJEWODZTWO",
         role: "OBEJMUJE",
-        value: "podkarpackie",
+        name: "podkarpackie",
+        terytCode: "18",
       },
       {
         id: "g2",
         objectId: "recruitment-1",
         type: "GMINA",
         role: "WYKLUCZA",
-        value: "1816132",
+        name: "Trzebownisko",
+        terytCode: "1816132",
       },
       {
         id: "g3",
         objectId: "recruitment-1",
         type: "POWIAT",
         role: "OBEJMUJE",
-        value: "podkarpackie|powiat|rzeszowski",
+        name: "rzeszowski",
+        terytCode: "1816",
+      },
+      {
+        id: "g4",
+        objectId: "recruitment-1",
+        type: "PODREGION",
+        role: "WYKLUCZA",
+        name: "Miasto Warszawa",
+        terytCode: null,
+        nutsCode: "PL911",
       },
     ],
     financingRules: [
@@ -1077,7 +1091,7 @@ test("recruitment RoundImport ZIP plan matches the strict V5 manifest contract",
   );
   assert.equal(manifest.workspace.conditions.programCode, "FEPK.07.09");
   assert.equal(manifest.workspace.conditions.operatorStatus, "active");
-  assert.deepEqual(manifest.workspace.conditions.includedTerytCodes, ["18"]);
+  assert.deepEqual(manifest.workspace.conditions.includedTerytCodes, ["18", "1816"]);
   assert.deepEqual(manifest.workspace.conditions.excludedTerytCodes, ["1816132"]);
   assert.deepEqual(
     manifest.workspace.conditions.eligibleBusinessCategories,

@@ -1,0 +1,54 @@
+{
+  "sources": {
+    "terc": {
+      "version": "TERC Urzędowy",
+      "effectiveDate": "2026-01-01",
+      "url": "https://eteryt.stat.gov.pl/eTeryt/rejestr_teryt/udostepnianie_danych/baza_teryt/uzytkownicy_indywidualni/pobieranie/pliki_pelne.aspx",
+      "sha256": "557edb286b399cc7f84a3ee0fbeb809b3928e64da70c7eda8b71fa7f06e585d4"
+    },
+    "nuts": {
+      "version": "NUTS 2024",
+      "effectiveDate": "2024-01-01",
+      "url": "https://gisco-services.ec.europa.eu/distribution/v2/nuts/geojson/",
+      "sha256Level2": "adf048af7efa545cf39049d1093c1383e86eb87873e34e4a92bd981782edd0b4",
+      "sha256Level3": "37c0ec9b6ab74bdcbe8b8ba2160a13c2920dca05d1fcd87ecf8a1f9c9d269e1c"
+    }
+  },
+  "catalogCounts": {
+    "POLSKA": 1,
+    "WOJEWODZTWO": 16,
+    "POWIAT": 314,
+    "MIASTO_NA_PRAWACH_POWIATU": 66,
+    "GMINA": 2479,
+    "PODREGION": 73
+  },
+  "legacy": {
+    "byType": {
+      "POLSKA": {
+        "total": 1,
+        "mapped": 1
+      },
+      "WOJEWODZTWO": {
+        "total": 16,
+        "mapped": 16
+      },
+      "PODREGION": {
+        "total": 73,
+        "mapped": 73
+      },
+      "POWIAT": {
+        "total": 314,
+        "mapped": 314
+      },
+      "GMINA": {
+        "total": 2479,
+        "mapped": 2479
+      },
+      "MIASTO_NA_PRAWACH_POWIATU": {
+        "total": 66,
+        "mapped": 66
+      }
+    },
+    "unresolved": []
+  }
+}

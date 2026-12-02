@@ -194,7 +194,8 @@ Projects and recruitments can have multiple operators through `objects[].operato
       "key": "operator-1-lubuskie",
       "type": "WOJEWODZTWO",
       "role": "OBEJMUJE",
-      "value": "lubuskie",
+      "name": "lubuskie",
+      "terytCode": "08",
       "operator": { "$ref": "operator-1" }
     }
   ]
@@ -234,6 +235,10 @@ npm run import:operators -- /path/to/operatorzy.xlsx --dry-run
 ```
 
 The importer merges operators into the current workspace state instead of replacing it. `operator_id` is used as the stable import key (and as the object ID for new operators), existing matching operators keep their internal IDs, all URLs from `strona_www` are preserved in `values.website`, and the first URL is used as `sourceUrl`. When present, `adres`, `email`, `telefon` and `uwagi` are also persisted as normal operator fields. The import updates `last_checked_at` and increments the workspace revision once.
+
+## Geography data and SQLite migration
+
+Geography uses official Polish names, TERC codes and NUTS 3 codes. To upgrade an existing SQLite workspace, follow the [backup and migration instructions](docs/geography-migration.md).
 
 ## Project + geography XLSX import
 
@@ -280,7 +285,7 @@ uwagi_techniczne              -> project.technical_notes
 import time                   -> project.last_checked_at
 ```
 
-Geography is normalized against `src/shared/types/geography.ts` before any database write. Powiaty, cities with powiat rights and gminas therefore use the same canonical values as the Workspace geography picker. All imported project geography rows use role `OBEJMUJE` and are assigned to the project's operator from the workbook.
+Workbooks use the same [TERC and NUTS catalog](src/shared/data/geography-catalog.json) as the Workspace picker. The link sheet sets the operator and the `include` or `exclude` role. Older sheets without those columns default to the project operator and `OBEJMUJE`.
 
 ## Recruitment + geography + financing XLSX import
 

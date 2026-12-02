@@ -101,7 +101,8 @@ function draft() {
         objectId: "p",
         type: "WOJEWODZTWO",
         role: "OBEJMUJE",
-        value: "małopolskie",
+        name: "małopolskie",
+        terytCode: "12",
       },
     ],
     operatorAssignments: [],
@@ -338,7 +339,8 @@ test("geography cannot be saved with an omitted operator assignment", () => {
     operatorId: "op",
     type: "WOJEWODZTWO",
     role: "OBEJMUJE",
-    value: "śląskie",
+    name: "śląskie",
+    terytCode: "24",
   });
   choose(d, "a", "later");
   assert.throws(() => review.applyReviewedChanges(d), /przypisania operatora/);

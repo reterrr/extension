@@ -36,24 +36,7 @@ const FILE_TYPE_EXTENSION: Record<string, string> = {
   PNG: "png",
 };
 
-const VOIVODESHIP_TERYT: Record<string, string> = {
-  "dolnośląskie": "02",
-  "kujawsko-pomorskie": "04",
-  lubelskie: "06",
-  lubuskie: "08",
-  "łódzkie": "10",
-  "małopolskie": "12",
-  mazowieckie: "14",
-  opolskie: "16",
-  podkarpackie: "18",
-  podlaskie: "20",
-  pomorskie: "22",
-  "śląskie": "24",
-  "świętokrzyskie": "26",
-  "warmińsko-mazurskie": "28",
-  wielkopolskie: "30",
-  zachodniopomorskie: "32",
-};
+
 
 type RoundFilePurpose = "regulations" | "instructions" | "form" | "other";
 type RoundRequirement =
@@ -376,12 +359,6 @@ function status(value: unknown): RoundOperatorStatus {
   }
 }
 
-function terytCode(type: string, value: string): string | null {
-  if (/^\d{2,8}$/u.test(value)) return value;
-  if (type === "WOJEWODZTWO") return VOIVODESHIP_TERYT[value] ?? null;
-  return null;
-}
-
 function geographyCodes(
   state: LegacyStorageState,
   recruitment: LegacyStoredObject,
@@ -392,7 +369,7 @@ function geographyCodes(
 
   for (const row of state.geographies ?? []) {
     if (row.objectId !== recruitment.id) continue;
-    const code = terytCode(String(row.type ?? ""), String(row.value ?? ""));
+    const code = row.terytCode;
     if (!code) {
       skipped++;
       continue;
@@ -904,7 +881,7 @@ export function buildRoundImportPackagePlan(
   const warnings: string[] = [];
   if (geo.skipped) {
     warnings.push(
-      `Pominięto ${geo.skipped} wpisów geografii bez bezpośredniego kodu TERYT 2–8 cyfr.`,
+      `Pominięto ${geo.skipped} wpisów geografii bez kodu TERC w manifeście rundy.`,
     );
   }
 

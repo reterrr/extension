@@ -1,3 +1,4 @@
+import { geographyFields } from "../domain/geography.js";
 import "../domain/schema.js";
 import {
   safeDownloadPathSegment,
@@ -560,7 +561,7 @@ function resolvedTarget(
   } else if (target.kind === "document") {
     value = cleanText(documentByReference(state, target.id)?.label);
   } else if (target.kind === "geography") {
-    value = cleanText(geographyByReference(state, target.id)?.value);
+    value = cleanText(geographyByReference(state, target.id)?.name);
   } else if (target.kind === "operator_contact") {
     value = cleanText(operatorContactByReference(state, target.id)?.value);
   } else if (target.kind === "service_category") {
@@ -753,9 +754,8 @@ function resolvedRecruitmentState(
   const serviceCategories = [...new Set([...projectServices, ...referencedServices])];
 
   const geography = scopedRows(state.geographies, recruitment.id).map((row) => ({
-    type: row.type,
+    ...geographyFields(row),
     role: row.role,
-    value: row.value,
     ...(row.operatorId
       ? { operator: relationValue(state, row.operatorId, "operatora geografii") }
       : {}),
@@ -771,7 +771,7 @@ function resolvedRecruitmentState(
     ...(row.copiedFromGeographyId
       ? {
           copied_from_geography:
-            geographyByReference(state, row.copiedFromGeographyId)?.value ??
+            geographyByReference(state, row.copiedFromGeographyId)?.name ??
             "Geografia projektu",
         }
       : {}),

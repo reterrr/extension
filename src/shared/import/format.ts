@@ -1,3 +1,6 @@
+import { geographyConditionKey, geographyEvidenceField, geographyFields, geographyRoles } from "../domain/geography.js";
+import { convertGeographyInput } from "../domain/geographyCatalog.js";
+import type { GeographyIdentity, GeographyRole } from "../types/geography";
 import {
   FILE_METADATA_INFERENCE_VERSION,
   inferFileMetadataFromName,
@@ -47,15 +50,6 @@ const FUNDING_SIZES = new Set([
   "NON_PUBLIC_FINANCE_EMPLOYER",
   "OTHER_EMPLOYER",
 ]);
-const GEOGRAPHY_TYPES = new Set([
-  "POLSKA",
-  "WOJEWODZTWO",
-  "PODREGION",
-  "POWIAT",
-  "GMINA",
-  "MIASTO_NA_PRAWACH_POWIATU",
-]);
-const GEOGRAPHY_ROLES = new Set(["OBEJMUJE", "WYKLUCZA"]);
 type OperatorContactKind = "EMAIL" | "PHONE";
 const OPERATOR_CONTACT_KINDS = new Set<OperatorContactKind>(["EMAIL", "PHONE"]);
 
@@ -146,15 +140,13 @@ interface ImportOperatorAssignment {
   operator_type: "GLOWNY" | "DODATKOWY";
 }
 
-interface ImportGeography {
+type ImportGeography = GeographyIdentity & {
   key: string;
-  type: string;
-  role: string;
-  value: string;
+  role: GeographyRole;
   /** Required for Recruitment when more than one operator is assigned. */
   operator?: ImportReference;
   evidence?: Record<string, ImportEvidence[]>;
-}
+};
 
 interface ImportOperatorContact {
   key: string;
@@ -490,19 +482,20 @@ function parseDocument(input: unknown): BurbotImportV1 {
       geography = raw.geography.map((entry, geographyIndex) => {
         const geographyPath = `${path}.geography[${geographyIndex}]`;
         if (!isRecord(entry)) throw new Error(`${geographyPath} must be an object.`);
-        const type = requiredString(entry.type, `${geographyPath}.type`);
         const role = requiredString(entry.role, `${geographyPath}.role`);
-        if (!GEOGRAPHY_TYPES.has(type)) {
-          throw new Error(`${geographyPath}.type is not a supported geography type.`);
-        }
-        if (!GEOGRAPHY_ROLES.has(role)) {
+        if (!Object.hasOwn(geographyRoles, role)) {
           throw new Error(`${geographyPath}.role must be OBEJMUJE or WYKLUCZA.`);
+        }
+        let identity;
+        try {
+          identity = convertGeographyInput(entry);
+        } catch (error) {
+          throw new Error(`${geographyPath}: ${error instanceof Error ? error.message : String(error)}`);
         }
         return {
           key: requiredString(entry.key, `${geographyPath}.key`),
-          type,
-          role,
-          value: requiredString(entry.value, `${geographyPath}.value`),
+          ...identity,
+          role: role as GeographyRole,
           operator:
             entry.operator === undefined
               ? undefined
@@ -1278,16 +1271,8 @@ export function importDocumentIntoState(
       if (!schema.geography) {
         throw new Error(`Object type ${item.type} does not support geography.`);
       }
+      const conditions = new Set<string>();
       for (const [geographyIndex, geography] of item.geography.entries()) {
-        const entry = globalThis.BurbotGeography?.catalog?.find(
-          (candidate: { type: string; value: string }) =>
-            candidate.type === geography.type && candidate.value === geography.value,
-        );
-        if (!entry) {
-          throw new Error(
-            `Unknown geography value ${geography.value} for type ${geography.type} in ${item.key}.geography[${geographyIndex}].`,
-          );
-        }
         let operatorId: string | undefined;
         if (item.type === "project" || item.type === "recruitment") {
           const assigned = (state.operatorAssignments ?? []).filter(
@@ -1323,17 +1308,20 @@ export function importDocumentIntoState(
           id: uuid(),
           objectId: object.id,
           importKey: geography.key,
-          type: geography.type,
+          ...geographyFields(geography),
           role: geography.role,
-          value: geography.value,
           ...(operatorId ? { operatorId } : {}),
         };
+        const condition = geographyConditionKey(row);
+        if (conditions.has(condition))
+          throw new Error(`${item.key}.geography[${geographyIndex}] duplicates another geography condition.`);
+        conditions.add(condition);
         (state.geographies ||= []).push(row);
 
         validateTargetEvidenceFields(
           geography.evidence,
           globalThis.BurbotGeography.fields,
-          { value: geography.value },
+          { [geographyEvidenceField]: geography.name },
           `${item.key}.geography.${geography.key}`,
         );
         for (const [field, entries] of Object.entries(geography.evidence ?? {})) {

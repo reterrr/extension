@@ -205,35 +205,35 @@ CREATE TABLE IF NOT EXISTS recruitment_operators (
   FOREIGN KEY (operator_id) REFERENCES operators(id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS polska_objects (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  value TEXT NOT NULL UNIQUE
-);
+CREATE TABLE IF NOT EXISTS geography_objects (
+  id INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+  teryt_code TEXT,
+  nuts_code TEXT,
+  PRIMARY KEY (type, id),
+  UNIQUE (type, teryt_code),
+  UNIQUE (type, nuts_code),
+  CHECK (
+    CASE type
+      WHEN 'POLSKA' THEN name = 'Polska' AND teryt_code IS NULL AND nuts_code IS NULL
+      WHEN 'PODREGION' THEN teryt_code IS NULL AND nuts_code IS NOT NULL
+        AND nuts_code GLOB 'PL[A-Z0-9][A-Z0-9][A-Z0-9]'
+      WHEN 'WOJEWODZTWO' THEN nuts_code IS NULL AND teryt_code IS NOT NULL
+        AND teryt_code GLOB '[0-9][0-9]'
+      WHEN 'POWIAT' THEN nuts_code IS NULL AND teryt_code IS NOT NULL
+        AND teryt_code GLOB '[0-9][0-9][0-9][0-9]'
+      WHEN 'MIASTO_NA_PRAWACH_POWIATU' THEN nuts_code IS NULL AND teryt_code IS NOT NULL
+        AND teryt_code GLOB '[0-9][0-9][0-9][0-9]'
+      WHEN 'GMINA' THEN nuts_code IS NULL AND teryt_code IS NOT NULL
+        AND teryt_code GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][123]'
+      ELSE 0
+    END
+  )
+) WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS wojewodztwo_objects (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  value TEXT NOT NULL UNIQUE
-);
-
-CREATE TABLE IF NOT EXISTS podregion_objects (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  value TEXT NOT NULL UNIQUE
-);
-
-CREATE TABLE IF NOT EXISTS powiat_objects (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  value TEXT NOT NULL UNIQUE
-);
-
-CREATE TABLE IF NOT EXISTS gmina_objects (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  value TEXT NOT NULL UNIQUE
-);
-
-CREATE TABLE IF NOT EXISTS miasto_na_prawach_powiatu_objects (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  value TEXT NOT NULL UNIQUE
-);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_geography_objects_country
+ON geography_objects(type) WHERE type = 'POLSKA';
 
 CREATE TABLE IF NOT EXISTS geographies (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -241,12 +241,15 @@ CREATE TABLE IF NOT EXISTS geographies (
   object_id TEXT NOT NULL,
   geography_group_id INTEGER NOT NULL,
   type TEXT NOT NULL,
-  role TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('OBEJMUJE', 'WYKLUCZA')),
   geography_object_id INTEGER NOT NULL,
-  value TEXT NOT NULL,
+  name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+  teryt_code TEXT,
+  nuts_code TEXT,
   operator_object_id TEXT,
   FOREIGN KEY (object_id) REFERENCES workspace_objects(object_id) ON DELETE CASCADE,
   FOREIGN KEY (geography_group_id) REFERENCES geography_groups(id) ON DELETE CASCADE,
+  FOREIGN KEY (type, geography_object_id) REFERENCES geography_objects(type, id),
   FOREIGN KEY (operator_object_id) REFERENCES workspace_objects(object_id) ON DELETE CASCADE
 );
 
@@ -521,4 +524,4 @@ CREATE TABLE IF NOT EXISTS backend_bulk_sync_items (
     REFERENCES backend_bulk_sync_jobs(workspace_uuid, operation_id) ON DELETE CASCADE
 ) STRICT;
 
-PRAGMA user_version = 17;
+PRAGMA user_version = 18;

@@ -1,22 +1,5 @@
-import { build } from "esbuild";
-import { fileURLToPath } from "node:url";
+import { geographyRoles, geographyTypes } from "../src/shared/domain/geography.js";
 import "../src/shared/domain/schema.js";
-
-const { outputFiles } = await build({
-  entryPoints: [
-    fileURLToPath(
-      new URL("../src/shared/domain/geographyRuntime.ts", import.meta.url),
-    ),
-  ],
-  platform: "node",
-  format: "esm",
-  bundle: true,
-  write: false,
-});
-const { geographyRuntime } = await import(
-  "data:text/javascript;base64," +
-    Buffer.from(outputFiles[0].text).toString("base64")
-);
 
 const mapFields = (fields) =>
   Object.getOwnPropertyNames(fields).map((key) => ({
@@ -116,9 +99,11 @@ const manifest = {
       "Geografia",
       ["operator", ...parentTypes],
       {
-        type: choice("Typ obszaru", geographyRuntime.types),
-        role: choice("Rola", geographyRuntime.roles),
-        value: text("Obszar"),
+        type: choice("Typ obszaru", geographyTypes),
+        role: choice("Rola", geographyRoles),
+        name: text("Nazwa obszaru"),
+        terytCode: text("Kod TERC"),
+        nutsCode: text("Kod NUTS 3"),
         operatorId: reference("Zakres operatora", "operator"),
       },
     ),

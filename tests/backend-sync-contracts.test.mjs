@@ -246,7 +246,7 @@ test("SQLite migration preserves IDs and staged sync survives offline restart", 
     assert.ok(result.ok, await result.clone().text());
     return result.json();
   };
-  assert.equal((await fromLocal("/info")).schemaVersion, 17);
+  assert.equal((await fromLocal("/info")).schemaVersion, 18);
   assert.deepEqual(await fromLocal("/state"), initial);
   const { workspaceUuid: generated } = await fromLocal("/backend-sync");
   assert.match(generated, /^[0-9a-f-]{36}$/);
@@ -730,7 +730,7 @@ test("bulk preview is read-only and exact approved work resumes after SQLite and
     assert.fail("Unexpected remote write or read " + path);
   };
 
-  assert.equal((await fromLocal("/info")).schemaVersion, 17);
+  assert.equal((await fromLocal("/info")).schemaVersion, 18);
   const sqliteState = await fromLocal("/state");
   const before = await fromLocal("/backend-sync");
   const discovery = discoverSources(sqliteState);
@@ -1156,7 +1156,8 @@ test(
       operatorId: operator.id,
       type: "POLSKA",
       role: "OBEJMUJE",
-      value: "Polska",
+      name: "Polska",
+      terytCode: null,
     };
     const assignment = {
       id: crypto.randomUUID(),
@@ -1290,7 +1291,8 @@ test(
       service.businessObjectId,
     );
     assert.equal(Number(variant.objectFields.max_amount_pln.value), 25000);
-    assert.equal(area.objectFields.value.value, "Polska");
+    assert.equal(area.objectFields.name.value, "Polska");
+    assert.equal(area.objectFields.terytCode.value, null);
     assert.equal(area.objectFields.operatorId.value, op.businessObjectId);
     assert.equal(row.objectFields.value.value, contact.value);
     assert.equal(
