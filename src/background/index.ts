@@ -1,3 +1,4 @@
+import { withWorkspaceCommitLock } from "../shared/storage/workspaceCommitLock";
 import { installSnapshotBridge } from "./snapshot-bridge";
 import { installContinuousSync, wakeAfterCommit } from "./continuous-sync";
 import { commitSummary } from "../shared/commits/summary";
@@ -1489,7 +1490,7 @@ browser.runtime.onMessage.addListener((message: unknown, sender) => {
         return commitSessionView(draft);
       }
 
-      if (message.op === "COMMIT") {
+      if (message.op === "COMMIT") return withWorkspaceCommitLock(async () => {
         const draft = await requireDraft();
         if (draft.reviewVersion === 1) {
           validateReviewSelection(draft, message.expectedReview);
@@ -1528,7 +1529,7 @@ browser.runtime.onMessage.addListener((message: unknown, sender) => {
         queueSelectorHighlightSync(committed);
         await notifyCommitChanged();
         return { session: commitSessionView(null), state: committed };
-      }
+      });
 
       if (message.op === "DISCARD") {
         await clearActiveDraft();

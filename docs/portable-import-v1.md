@@ -371,7 +371,11 @@ Variant numbers are assigned in input order separately for each company size.
 
 ## Review semantics
 
-The import first enters **Import Review**. Inspect the imported values, attached files, financing variants and source locations. You can omit individual values or rows before approval, and complete edits in Workspace.
+The import first enters **Import Review**. The comparison uses the current View as its baseline. For a local View edit, the comparison also shows the last saved SQLite value. A conflict blocks an approval when it would overwrite an uncommitted value. Citation changes are shown separately from the value they support.
+
+**Akceptuj wszystkie** opens a preview of the entire pending batch. On confirmation, the importer resolves dependencies and stages the objects in View. The draft and Import Review statuses are saved together. If any object is blocked, resolve the listed problems and refresh the preview. Commit to SQLite remains a separate action in **Zapis zmian**.
+
+You can omit individual values or rows before approval.
 
 Approval stages the selected object into the active commit. If the imported object matches an object already present in the active commit (stable import key / object ID, or the supported Project-number / Operator-NIP identity fallback), approval updates that existing object **in place** instead of creating a duplicate.
 
@@ -381,7 +385,7 @@ For an in-place update:
 - omitted object fields keep their existing values, so schema defaults from the preview cannot accidentally overwrite real data;
 - financing variants are upserted by their stable financing `key`; only fields supplied for that variant are changed;
 - existing financing fields omitted by AI are preserved;
-- files are upserted by stable file key, with a URL match for imports without an existing key;
+- files are matched by stable key, with a URL match for imports without an existing key;
 - document requirements are upserted by their stable `key`; operator-template and source-file links are remapped to the target object's file records;
 - imported evidence and source references are attached to the approved values. Existing provenance for unchanged values is retained. A value change invalidates prior evidence for that field;
 - the existing object's internal ID remains unchanged.

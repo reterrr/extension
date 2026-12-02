@@ -48,17 +48,20 @@ export function sameEvidenceValue(previous, next) {
   return JSON.stringify(previous) === JSON.stringify(next);
 }
 
-export function sourceSignature(source) {
+export function sourceVersionMetadata(source) {
   const snapshot = source.snapshot;
-  return JSON.stringify([
+  return [
     source.type,
     sourceIdentity(source.url) || source.url,
-    snapshot.text,
     snapshot.contentHash,
     snapshot.parserVersion,
     snapshot.pages,
     snapshot.contentHash ? undefined : snapshot.capturedAt,
-  ]);
+  ];
+}
+
+export function sourceSignature(source) {
+  return JSON.stringify([...sourceVersionMetadata(source), source.snapshot.text]);
 }
 
 /** @param {import("../types/legacy-storage").ImportedEvidence} proof
@@ -146,7 +149,8 @@ export function parseProvenance(raw, status = raw?.status) {
   };
 }
 
-export function proofSignature(proof) {
+export function proofSignature(proof, canonicalSourceId = (id) => id) {
+  const sourceId = proof.sourceId && canonicalSourceId(proof.sourceId);
   if (proof.kind === "source_reference") {
     const p = proof.provenance;
     return JSON.stringify([
@@ -163,11 +167,11 @@ export function proofSignature(proof) {
       p.claimed_value,
       p.char_start,
       p.char_end,
-      proof.sourceId,
+      sourceId,
     ]);
   }
   return JSON.stringify([
-    proof.sourceId,
+    sourceId,
     proof.charStart,
     proof.charEnd,
     proof.rawValue,
@@ -180,12 +184,20 @@ export function proofSignature(proof) {
   ]);
 }
 
-export function mergeProofs(previous, incoming) {
+/**
+ * @template {import("../types/legacy-storage").ImportedEvidence} T
+ * @param {T[]} previous
+ * @param {T[]} incoming
+ * @param {(id: string) => string} [canonicalSourceId]
+ * @returns {T[]}
+ */
+export function mergeProofs(previous, incoming, canonicalSourceId) {
+  const identify = (proof) => proofSignature(proof, canonicalSourceId);
   const proofs = new Map(
-    previous.map((proof) => [proofSignature(proof), proof]),
+    previous.map((proof) => [identify(proof), proof]),
   );
   for (const proof of incoming) {
-    const key = proofSignature(proof);
+    const key = identify(proof);
     const existing = proofs.get(key);
     // Keep durable row IDs and retain every independent source.
     proofs.set(
@@ -202,11 +214,11 @@ export function mergeProofs(previous, incoming) {
       .flatMap((proof) =>
         proof.provenance
           ? [
-              proofSignature({
+              identify({
                 kind: "source_reference",
                 provenance: proof.provenance,
               }),
-              proofSignature({
+              identify({
                 kind: "source_reference",
                 provenance: proof.provenance,
                 sourceId: proof.sourceId,
@@ -216,7 +228,7 @@ export function mergeProofs(previous, incoming) {
       ),
   );
   return entries.filter(
-    (proof) => hasTextEvidence(proof) || !matched.has(proofSignature(proof)),
+    (proof) => hasTextEvidence(proof) || !matched.has(identify(proof)),
   );
 }
 

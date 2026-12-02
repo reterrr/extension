@@ -1,5 +1,7 @@
+import { stable } from "../commits/review";
+import { ImportSourcePool } from "./approvalEvidence";
 import { staleEvidence } from "./evidenceTargets";
-import { mergeProofs, sameEvidenceValue, sourceSignature } from "./provenance.js";
+import { mergeProofs } from "./provenance.js";
 import { geographyConditionKey, geographyFields } from "../domain/geography.js";
 import { importDocumentIntoState } from "./format";
 import type { ImportApprovalPlan } from "./review";
@@ -41,46 +43,6 @@ function copyObjectForUpdate(state: LegacyStorageState, objectId: string): Legac
     );
   }
   return next;
-}
-
-function mergeImportedSources(state: LegacyStorageState, imported: LegacyStorageState): void {
-  if (!imported.importSources?.length) return;
-  const sources = (state.importSources ??= []);
-  const byVersion = new Map(sources.map((source) => [sourceSignature(source), source]));
-  const ids = new Map<string, string>();
-  const keys = new Map<string, string>();
-  const usedKeys = new Set(sources.map((source) => source.importKey));
-  for (const source of imported.importSources) {
-    const version = sourceSignature(source);
-    const existing = byVersion.get(version);
-    if (existing) {
-      ids.set(source.id, existing.id);
-      keys.set(source.importKey, existing.importKey);
-      continue;
-    }
-    let importKey = source.importKey;
-    for (let suffix = 2; usedKeys.has(importKey); suffix++)
-      importKey = `${source.importKey}:${suffix}`;
-    const stored = importKey === source.importKey ? source : { ...source, importKey };
-    keys.set(source.importKey, importKey);
-    usedKeys.add(importKey);
-    sources.push(stored);
-    byVersion.set(version, stored);
-  }
-  for (const file of imported.fileSources ?? []) {
-    if (file.sourceImportKey)
-      file.sourceImportKey = keys.get(file.sourceImportKey) ?? file.sourceImportKey;
-    if (file.sourcePageImportKey)
-      file.sourcePageImportKey = keys.get(file.sourcePageImportKey) ?? file.sourcePageImportKey;
-  }
-  for (const object of imported.objects) {
-    for (const proofs of Object.values(object.evidence ?? {})) {
-      for (const proof of proofs)
-        if (proof.sourceId) proof.sourceId = ids.get(proof.sourceId) ?? proof.sourceId;
-    }
-  }
-  for (const proof of imported.importTargetEvidence ?? [])
-    if (proof.sourceId) proof.sourceId = ids.get(proof.sourceId) ?? proof.sourceId;
 }
 
 function ruleTargetKey(target?: { kind: string; id: string }): string {
@@ -192,6 +154,7 @@ function stageExistingObjectUpdate(
   plan: ImportApprovalPlanWithRules,
   uuid: () => string,
   now: string,
+  sources: ImportSourcePool,
 ): StagedImportReviewResult {
   const targetId = plan.existingTargetObjectId;
   if (!targetId) throw new Error("Existing update target is missing.");
@@ -230,7 +193,9 @@ function stageExistingObjectUpdate(
     }
   }
 
-  mergeImportedSources(state, importedState);
+  sources.adopt(importedState);
+  if (sources.sources.length) state.importSources = sources.sources;
+  const canonicalSourceId = (id: string) => sources.canonical(id)?.id ?? id;
 
   const referenceByField = new Map(
     plan.referencePatches.map((patch) => [patch.field, patch.targetObjectId]),
@@ -249,14 +214,14 @@ function stageExistingObjectUpdate(
     const referenceValue =
       definition.type === "reference" ? referenceByField.get(field) : undefined;
     const nextValue = referenceValue ?? importedObject.values[field];
-    const unchanged = sameEvidenceValue(target.values[field], nextValue);
+    const changed = stable(target.values[field]) !== stable(nextValue);
     target.values[field] = nextValue;
 
-    if (target.manualFields) delete target.manualFields[field];
+    if (changed && target.manualFields) delete target.manualFields[field];
 
     const incoming = importedObject.evidence?.[field] ?? [];
-    const previous = unchanged ? target.evidence?.[field] ?? [] : [];
-    const proofs = mergeProofs(previous, incoming);
+    const retained = changed ? [] : target.evidence?.[field] ?? [];
+    const proofs = mergeProofs(retained, incoming, canonicalSourceId);
     if (proofs.length) (target.evidence ||= {})[field] = proofs;
     else if (target.evidence) delete target.evidence[field];
   }
@@ -430,14 +395,14 @@ function stageExistingObjectUpdate(
     (file) => file.objectId === importedObject.id,
   );
   for (const importedFile of importedFiles) {
-    const files = (state.fileSources ?? []).filter((file) => file.objectId === target.id);
-    const byKey = files.find((file) =>
-      importedFile.importKey &&
-      (file.importKey === importedFile.importKey || String(file.id) === importedFile.importKey));
-    const byUrl = files.find((file) => file.url === importedFile.url);
-    if (byKey && byUrl && byKey !== byUrl)
-      throw new Error(`Klucz pliku ${importedFile.importKey} i jego URL wskazują różne załączniki.`);
-    let targetFile = byKey ?? byUrl;
+    const files = (state.fileSources ?? []).filter((row) => row.objectId === target.id);
+    const keyed = files.find((row) => importedFile.importKey &&
+      (row.importKey === importedFile.importKey || row.id === importedFile.importKey));
+    const sameUrl = files.find((row) => row.url === importedFile.url);
+    if (keyed && sameUrl && keyed !== sameUrl) {
+      throw new Error(`Klucz pliku ${importedFile.importKey} i adres URL wskazują różne załączniki.`);
+    }
+    let targetFile = keyed ?? sameUrl;
     if (targetFile) {
       targetFile.name = importedFile.name;
       targetFile.url = importedFile.url;
@@ -608,10 +573,9 @@ function stageExistingObjectUpdate(
     const mappedFileId = importedRow.original_file_source_id
       ? importedTargetIdMap.get(`file_source:${importedRow.original_file_source_id}`)
       : undefined;
-    if (importedRow.original_file_source_id && !mappedFileId)
-      throw new Error(
-        `Could not map operator template for document ${importedRow.importKey ?? importedRow.id}.`,
-      );
+    if (importedRow.original_file_source_id && !mappedFileId) {
+      throw new Error(`Nie można powiązać fizycznego wzoru dokumentu ${importedRow.importKey ?? importedRow.id}.`);
+    }
     let row = (state.documentRequirements ?? []).find(
       (candidate) =>
         candidate.objectId === target.id &&
@@ -692,17 +656,12 @@ function stageExistingObjectUpdate(
       delete row.delivery_stage;
       delete row.responsibility;
       delete row.required_evidence;
-      if (row.requirement !== "CONDITIONAL") delete row.condition;
       delete row.source_url;
       delete row.source_description;
     } else {
       row.fulfillment_mode = "WITHOUT_OPERATOR_TEMPLATE";
-      for (const field of ["delivery_stage", "responsibility", "required_evidence", "condition", "source_url"] as const) {
-        if (!(field in importedRow)) {
-          delete (row as unknown as Record<string, unknown>)[field];
-        }
-      }
     }
+    if (row.requirement !== "CONDITIONAL") delete row.condition;
 
     importedTargetIdMap.set(
       `document:${String(importedRow.id)}`,
@@ -737,7 +696,7 @@ function stageExistingObjectUpdate(
       target: { kind: evidence.target.kind, id: mappedTargetId },
     };
     const key = proofKey(mapped);
-    byField.set(key, mergeProofs(byField.get(key) ?? [], [mapped]));
+    byField.set(key, mergeProofs(byField.get(key) ?? [], [mapped], canonicalSourceId));
   }
   if (byField.size || state.importTargetEvidence)
     state.importTargetEvidence = [...unrelated, ...[...byField.values()].flat()];
@@ -764,6 +723,7 @@ function stageNewObject(
   plan: ImportApprovalPlanWithRules,
   uuid: () => string,
   now: string,
+  sources: ImportSourcePool,
 ): StagedImportReviewResult {
   const beforeIds = new Set(original.objects.map((object) => object.id));
   // Apply reference edits and temporary-dependency cleanup in a small state.
@@ -784,6 +744,8 @@ function stageNewObject(
     now,
   );
 
+  const importedSources = state.importSources;
+  delete state.importSources;
   const imported = state.objects.filter((object) => !beforeIds.has(object.id));
   const selected = imported.find(
     (object) => object.importKey === plan.selectedImportKey,
@@ -909,9 +871,10 @@ function stageNewObject(
     );
   }
 
+  state.importSources = importedSources;
+  sources.adopt(state);
   const merged = { ...original, revision: state.revision };
-  if (original.importSources) merged.importSources = [...original.importSources];
-  mergeImportedSources(merged, state);
+  if (sources.sources.length) merged.importSources = sources.sources;
   for (const key of ["objects", "rules", "fileSources", "financingRules", "serviceCategories",
     "operatorAssignments", "geographies", "operatorContacts",
     "documentRequirements", "fieldEvidence", "importTargetEvidence"] as const) {
@@ -933,9 +896,10 @@ export function stageImportReviewObject(
   plan: ImportApprovalPlanWithRules,
   uuid: () => string,
   now: string,
+  sources = new ImportSourcePool(original.importSources),
 ): StagedImportReviewResult {
   if (plan.existingTargetObjectId) {
-    return stageExistingObjectUpdate(original, plan, uuid, now);
+    return stageExistingObjectUpdate(original, plan, uuid, now, sources);
   }
 
   // Backward compatibility for older review sessions/plans: if the same
@@ -958,8 +922,9 @@ export function stageImportReviewObject(
       },
       uuid,
       now,
+      sources,
     );
   }
 
-  return stageNewObject(original, plan, uuid, now);
+  return stageNewObject(original, plan, uuid, now, sources);
 }

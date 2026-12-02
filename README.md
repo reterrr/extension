@@ -111,6 +111,10 @@ The extraction discriminator remains `type` (`text`, `attribute`, `selection`, `
 
 The side panel accepts **AI Import v1** and **Portable Import v1** through **Import JSON**. For AI output, use `"format": "burbot-ai-import"`, `"version": 1` and the business objects. Attach a URL and any exact quote to the relevant field. Burbot checks the quote against a saved snapshot or a matching open Firefox tab and computes Unicode offsets. URL-only citations and quotes that could not be verified stay visible in Import Review and survive Commit and export. A verified HTML copy can be used to create an inactive selector draft after approval into View.
 
+Import Review compares each import with the current View. If a local edit would be overwritten, the comparison shows the saved SQLite value, the current View value, and the proposed value. It includes nested rows and shows source changes separately from business values.
+
+**Akceptuj wszystkie** opens a summary for the pending objects. A confirmed batch stages them in dependency order in View. Resolve any listed conflicts and refresh the comparison to retry. Use **Zapis zmian** when you are ready to commit to SQLite.
+
 - [AI Import v1 example](examples/ai-import-v1.example.json)
 - [AI analysis prompt](import/import.md)
 - [Portable Import v1 example](examples/portable-import-v1.example.json)

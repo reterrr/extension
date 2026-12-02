@@ -34,6 +34,7 @@ before(async () => {
         import "./src/shared/domain/core.js";
         export * from "./src/shared/import/format.ts";
         export * from "./src/shared/import/review.ts";
+        export * from "./src/shared/import/bulkApproval.ts";
         export * from "./src/shared/import/stageReview.ts";
         export * from "./src/shared/import/resolveEvidence.ts";
         export * from "./src/shared/import/reviewSelection.ts";
@@ -457,6 +458,78 @@ test("review can omit a value or attachment while preserving its neighbors", asy
   assert.equal(state.fileSources?.length ?? 0, 0);
   assert.equal(state.documentRequirements.length, 1);
   assert.equal(state.financingRules[0].refund_percent_max, 80);
+});
+
+test("bulk approval honors AI review exclusions and retains resolved and unresolved citations", async () => {
+  const input = structuredClone(example);
+  const nip = "1234567890";
+  byKey(input, "OP_001").data.nip = nip;
+  const requirement = recruitment(input).files.find(
+    (row) => row.without_template,
+  );
+  requirement.evidence.required_evidence.push({
+    url: unavailable,
+    quote: "Karta Usługi BUR",
+    mode: "copy",
+  });
+  const { session } = await resolve(input);
+  const call = recruitment(session.previewState);
+  const operator = byKey(session.previewState, "OP_001");
+  const project = byKey(session.previewState, "PROJECT_001");
+  modules.setReviewFieldExcluded(
+    session,
+    { objectId: call.id, field: "project_id" },
+    true,
+    now,
+  );
+  modules.setReviewFieldExcluded(
+    session,
+    { objectId: operator.id, field: "nip" },
+    true,
+    now,
+  );
+  modules.markImportObjectRejected(session, project.id, now);
+
+  const base = BurbotCore.empty();
+  base.objects.push({
+    id: "saved-operator",
+    type: "operator",
+    values: { name: "Stary operator", nip },
+  });
+  const plan = await modules.prepareBulkImport(session, base, base, {
+    uuid,
+    now,
+  });
+  assert.equal(
+    plan.summary.blocked,
+    0,
+    JSON.stringify([...plan.objects.values()].map(({ issues }) => issues)),
+  );
+  assert.equal(plan.summary.created, 1);
+  assert.equal(plan.summary.updated, 1);
+  assert.equal(plan.session.statusByObjectId[project.id], "REJECTED");
+  const state = plan.workingState;
+  assert.equal(state.objects.length, 2);
+  assert.equal(byKey(state, "OP_001").id, "saved-operator");
+  assert.equal(byKey(state, "OP_001").values.nip, nip);
+  assert.equal(recruitment(state).values.project_id, undefined);
+  const exported = recruitment(modules.createPortableExport({ state }));
+  assert.equal(exported.evidence.funding_conditions[0].raw_value, conditions);
+  assert.equal(
+    exported.source_references.funding_conditions[0].status,
+    "reference_only",
+  );
+  const exportedRequirement = exported.files.find(
+    (row) => row.key === requirement.key,
+  );
+  assert.equal(
+    exportedRequirement.evidence.required_evidence[0].raw_value,
+    "Karta Usługi BUR",
+  );
+  assert.equal(
+    exportedRequirement.source_references.required_evidence[0].url,
+    unavailable,
+  );
 });
 
 test("updating a conditional operator file retains its condition and citations through Portable reimport", async () => {

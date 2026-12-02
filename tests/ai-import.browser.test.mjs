@@ -293,6 +293,10 @@ test("the sidepanel imports URL evidence and allows the reviewer to omit and res
   assert.ok(
     await page.locator('[data-evidence-status="reference_only"]').count(),
   );
+  const comparison = page.getByRole("heading", { name: "Porównanie zmian" });
+  const original = page.locator(".import-review-original > summary");
+  await comparison.waitFor();
+  await original.click();
   await page
     .getByRole("region", { name: "Geografia" })
     .getByText("Obejmuje · lubuskie")
@@ -307,6 +311,8 @@ test("the sidepanel imports URL evidence and allows the reviewer to omit and res
     .locator(".import-review-list")
     .getByRole("button", { name: /Przykładowy operator/ })
     .click();
+  await comparison.waitFor();
+  await original.click();
   await page
     .getByRole("region", { name: "Kontakty" })
     .getByText("biuro@example.org")

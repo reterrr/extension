@@ -5,17 +5,14 @@ import { canExcludeReviewField, reviewFieldKey, setReviewFieldExcluded } from ".
 import { createBrowserSourceReader } from "./aiImportSources";
 import { ImportReviewEvidence } from "./ImportReviewEvidence";
 import { publishUiState } from "../shared/api/storage";
-import {
-  readActiveDraft,
-  writeActiveDraft,
-} from "../shared/commits/draftStore";
+import { readImportApprovalState, persistImportApproval } from "../shared/import/approvalStore";
+import { prepareBulkImport } from "../shared/import/bulkApproval";
+import type { DraftCommit } from "../shared/types/commit";
+import type { ImportObjectDiff } from "../shared/import/approvalDiff";
+import { BulkImportDialog, ImportObjectComparison } from "./ImportComparison";
 import {
   allImportReviewEvidenceViews,
-  buildImportApprovalPlan,
-  findExistingImportObjectMatch,
   importReviewView,
-  markImportObjectApproved,
-  markImportObjectLinked,
   markImportObjectRejected,
   restoreRejectedImportObject,
   revokeApprovedImportObject,
@@ -23,28 +20,23 @@ import {
 import {
   clearImportReview,
   readImportReview,
+  saveImportReviewSelection,
   writeImportReview,
 } from "../shared/import/reviewStore";
 import {
   createObjectViewFromImportReview,
   createObjectViewFromJsonDocument,
 } from "../shared/import/viewSelection";
-import {
-  stageImportReviewObject,
-  type ImportApprovalPlanWithRules,
-  type ReviewedImportRule,
-} from "../shared/import/stageReview";
 import { selectorColor } from "../shared/selectorPalette";
 import {
   OBJECT_VIEW_STORAGE_KEY,
-  addObjectToView,
+  addObjectsToView,
 } from "../shared/search/objectView.js";
 import type {
   ImportReviewSession,
   ImportReviewEvidenceView,
   ImportReviewView,
 } from "../shared/types/importReview";
-import type { LegacyStoredRule } from "../shared/types/legacy-storage";
 import {
   patchSidepanelUiState,
   readSidepanelUiState,
@@ -227,27 +219,46 @@ function groupLabel(type: string): string {
   return "Nabory";
 }
 
-function reviewedRules(
-  current: ImportReviewSession,
-  objectId: string,
-): ReviewedImportRule[] {
-  const excluded = new Set(current.excludedFields?.map(reviewFieldKey));
-  return current.previewState.rules
-    .filter((rule) => rule.objectId === objectId &&
-      !excluded.has(reviewFieldKey({ objectId, field: rule.field,
-        target: rule.target?.kind === "object" ? undefined : rule.target })))
-    .map((rule: LegacyStoredRule) => {
-      if (rule.target?.kind !== "funding") return { ...rule };
-      const row = (current.previewState.financingRules ?? []).find(
-        (entry) =>
-          entry.objectId === objectId && String(entry.id) === rule.target!.id,
-      );
-      if (!row?.importKey) {
-        throw new Error("Nie udało się zmapować reguły wariantu finansowania.");
-      }
-      return { ...rule, targetImportKey: String(row.importKey) };
-    });
+const changeFilters = {
+  ALL: "Wszystkie",
+  NEW: "Nowe",
+  MODIFIED: "Zmienione",
+  UNCHANGED: "Bez zmian",
+  CONFLICT: "Konflikty",
+  APPROVED: "Zaakceptowane",
+  REJECTED: "Odrzucone",
+} as const;
+type ChangeFilter = keyof typeof changeFilters;
+
+function changeBadge(status: string, comparison?: ImportObjectDiff) {
+  if (status === "APPROVED") return "Zaakceptowano";
+  if (status === "REJECTED") return "Odrzucono";
+  switch (comparison?.status) {
+    case "NEW": return "Nowy";
+    case "UNCHANGED": return "Bez zmian";
+    case "CONFLICT": return "Konflikt";
+    case "MODIFIED": return comparison.fieldsChanged
+      ? `Zmieniono ${comparison.fieldsChanged} pól` : "Zmieniono źródła";
+    default: return "Oczekuje na porównanie";
+  }
 }
+
+async function prepareCurrentImport(
+  sessionId: string,
+  options: NonNullable<Parameters<typeof prepareBulkImport>[3]>,
+) {
+  const snapshot = await readImportApprovalState();
+  if (!snapshot.session || snapshot.session.id !== sessionId) {
+    throw new Error("Aktywny import zmienił się. Odśwież porównanie.");
+  }
+  options.signal?.throwIfAborted();
+  const current = snapshot.draft?.workingState ?? await readWorkspaceState(true);
+  const committed = snapshot.draft?.baseState ?? current;
+  const approval = await prepareBulkImport(snapshot.session, current, committed, options);
+  return { ...snapshot, current, committed, approval };
+}
+
+type ImportProposal = Awaited<ReturnType<typeof prepareCurrentImport>>;
 
 function requestWorkflowMode(mode: "view" | "commit" | "import"): void {
   window.dispatchEvent(
@@ -260,10 +271,16 @@ export function ImportReviewPanel() {
   const [mode, setMode] = useState<"workspace" | "review">("workspace");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [existingTarget, setExistingTarget] = useState<{
-    id: string;
-    label: string;
-  } | null>(null);
+  const [proposal, setProposal] = useState<ImportProposal | null>(null);
+  const [comparisonError, setComparisonError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [filter, setFilter] = useState<ChangeFilter>("ALL");
+  const [inspectedImportId, setInspectedImportId] = useState<string | null>(null);
+  const [groupLimits, setGroupLimits] = useState<Record<string, number>>({});
+  const comparisonController = useRef<AbortController | null>(null);
   const windowIdRef = useRef<number | null>(null);
   const modeRef = useRef<SidepanelMode>("workspace");
   const scrollTimerRef = useRef<number | undefined>(undefined);
@@ -302,6 +319,10 @@ export function ImportReviewPanel() {
     const next = await readImportReview();
     setSession(next);
     if (open && next) {
+      setNotice("");
+      setFilter("ALL");
+      setGroupLimits({});
+      setSummaryOpen(false);
       requestWorkflowMode("import");
       const windowId = windowIdRef.current;
       if (windowId !== null) {
@@ -345,8 +366,8 @@ export function ImportReviewPanel() {
     })();
 
     const changed = (event: Event) => {
-      const detail = (event as CustomEvent<{ open?: boolean }>).detail;
-      void refresh(detail?.open === true);
+      const detail = (event as CustomEvent<{ open?: boolean; applied?: boolean }>).detail;
+      if (!detail?.applied) void refresh(detail?.open === true);
     };
     window.addEventListener("burbot:import-review-changed", changed);
 
@@ -357,6 +378,8 @@ export function ImportReviewPanel() {
       setMode(reviewMode);
     };
     window.addEventListener("burbot:workflow-mode", workflowChanged);
+    const workspaceChanged = () => setRefreshVersion((version) => version + 1);
+    window.addEventListener("burbot:workspace-state-changed", workspaceChanged);
 
     const workspaceReady = () => {
       const windowId = windowIdRef.current;
@@ -389,6 +412,7 @@ export function ImportReviewPanel() {
       disposed = true;
       window.removeEventListener("burbot:import-review-changed", changed);
       window.removeEventListener("burbot:workflow-mode", workflowChanged);
+      window.removeEventListener("burbot:workspace-state-changed", workspaceChanged);
       window.removeEventListener("burbot:workspace-ready", workspaceReady);
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("pagehide", closing);
@@ -403,39 +427,49 @@ export function ImportReviewPanel() {
   }, [mode]);
 
   useEffect(() => {
-    let cancelled = false;
-    const selected =
-      session?.selectedObjectId
-        ? session.previewState.objects.find(
-            (object) => object.id === session.selectedObjectId,
-          )
-        : undefined;
-
-    if (!selected) {
-      setExistingTarget(null);
+    if (!session || mode !== "review" || !view.pendingCount) {
+      setProgress(null);
       return;
     }
-
-    void readActiveDraft().then((draft) => {
-      if (cancelled) return;
-      const match = findExistingImportObjectMatch(
-        selected,
-        draft?.workingState,
-      );
-      setExistingTarget(
-        match
-          ? {
-              id: match.id,
-              label: BurbotCore.displayName(match),
-            }
-          : null,
-      );
+    const controller = new AbortController();
+    comparisonController.current = controller;
+    setProposal(null);
+    setComparisonError("");
+    setProgress({ done: 0, total: view.pendingCount });
+    void prepareCurrentImport(session.id, {
+      signal: controller.signal,
+      onProgress: (done, total) => setProgress({ done, total }),
+    }).then((prepared) => {
+      if (controller.signal.aborted) return;
+      setProposal(prepared);
+      if (prepared.session?.updatedAt !== session.updatedAt) {
+        setSession((current) => current?.id === prepared.session?.id && prepared.session
+          ? { ...prepared.session, selectedObjectId: current?.selectedObjectId ?? prepared.session.selectedObjectId }
+          : current);
+      }
+    }).catch((cause) => {
+      if (!controller.signal.aborted) {
+        setComparisonError(cause instanceof Error ? cause.message : String(cause));
+      }
+    }).finally(() => {
+      if (!controller.signal.aborted) setProgress(null);
     });
+    return () => controller.abort();
+  }, [session?.id, session?.updatedAt, mode, view.pendingCount, refreshVersion]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [session?.selectedObjectId, session?.updatedAt]);
+  function refreshComparison() {
+    setProposal(null);
+    setComparisonError("");
+    setError("");
+    setRefreshVersion((version) => version + 1);
+  }
+
+  function cancelComparison() {
+    if (!progress) return;
+    comparisonController.current?.abort();
+    setProgress(null);
+    setComparisonError("Porównanie przerwane.");
+  }
 
   useEffect(() => {
     const reviewing = Boolean(session && mode === "review");
@@ -471,12 +505,14 @@ export function ImportReviewPanel() {
   }, [session, mode, view.selectedObjectId, view.evidence]);
 
   async function select(objectId: string) {
-    if (!session) return;
-    session.selectedObjectId = objectId;
-    session.updatedAt = new Date().toISOString();
-    await writeImportReview(session);
-    setSession({ ...session });
+    if (!session || busy) return;
+    setSession({ ...session, selectedObjectId: objectId });
     setError("");
+    try {
+      await saveImportReviewSelection(session.id, objectId);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
   }
 
   async function showFieldSource(field: string) {
@@ -554,6 +590,50 @@ export function ImportReviewPanel() {
     }
   }
 
+  async function applyProposal(prepared: ImportProposal, individual: boolean) {
+    const { approval, committed, current, versions } = prepared;
+    if (approval.summary.blocked || !approval.approvedIds.length) {
+      const issues = [...approval.objects.values()].flatMap((object) => object.issues);
+      throw new Error(issues[0] ?? "Brak obiektów do zatwierdzenia.");
+    }
+    const now = new Date().toISOString();
+    if (!prepared.draft && (await readWorkspaceState(true)).revision !== current.revision) {
+      throw new Error("Zapisane dane zmieniły się podczas przeglądu. Odśwież porównanie.");
+    }
+    const draft: DraftCommit = {
+      ...(prepared.draft ?? {
+        id: crypto.randomUUID(), createdAt: now, baseRevision: committed.revision,
+        baseState: committed, stagedObjectIds: [],
+      }),
+      updatedAt: now,
+      workingState: approval.workingState,
+    };
+    await persistImportApproval(versions, draft, approval.session);
+    setSession(approval.session);
+    setSummaryOpen(false);
+    setNotice(`Zatwierdzono w View · ${approval.approvedIds.length}`);
+
+    try {
+      const stored = await browser.storage.session.get(OBJECT_VIEW_STORAGE_KEY);
+      await browser.storage.session.set({
+        [OBJECT_VIEW_STORAGE_KEY]: addObjectsToView(
+          stored[OBJECT_VIEW_STORAGE_KEY], approval.approvedIds, draft.workingState.objects,
+        ),
+      });
+      if (individual && windowIdRef.current !== null) {
+        const windowId = windowIdRef.current;
+        const objectId = approval.approvedIds[0];
+        await patchSidepanelUiState(windowId, { workspace: { objectId, active: null } });
+        await browser.runtime.sendMessage({ type: "BURBOT_COMMIT", op: "FOCUS", windowId, objectId });
+      }
+    } catch {
+      setNotice("Dane zapisano w View. Odśwież listę obiektów, aby je zobaczyć.");
+    }
+    await publishUiState(draft.workingState).catch(() => undefined);
+    window.dispatchEvent(new Event("burbot:commit-changed"));
+    window.dispatchEvent(new CustomEvent("burbot:import-review-changed", { detail: { applied: true } }));
+  }
+
   async function evidenceAction(action: () => Promise<void>) {
     setBusy(true);
     setError("");
@@ -627,94 +707,25 @@ export function ImportReviewPanel() {
   }
 
   async function approve() {
-    if (!session?.selectedObjectId) return;
+    if (!session?.selectedObjectId || busy) return;
     setBusy(true);
     setError("");
     try {
-      let draft = await readActiveDraft();
-      if (!draft) {
-        const created = (await browser.runtime.sendMessage({
-          type: "BURBOT_COMMIT",
-          op: "NEW",
-        })) as { ok?: boolean; error?: string };
-        if (!created?.ok) {
-          throw new Error(created?.error ?? "Nie udało się uruchomić View.");
-        }
-        draft = await readActiveDraft();
-      }
-      if (!draft) throw new Error("Nie udało się uruchomić View.");
+      const prepared = await prepareCurrentImport(session.id, { selectedId: session.selectedObjectId });
+      await applyProposal(prepared, true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
 
-      const previewId = session.selectedObjectId;
-      const plan: ImportApprovalPlanWithRules = {
-        ...buildImportApprovalPlan(session, previewId, draft.workingState),
-        reviewRules: reviewedRules(session, previewId),
-      };
-      const now = new Date().toISOString();
-      const staged = stageImportReviewObject(
-        draft.workingState,
-        plan,
-        () => crypto.randomUUID(),
-        now,
-      );
-
-      draft.workingState = staged.state;
-      draft.updatedAt = now;
-      await writeActiveDraft(draft);
-      await publishUiState(draft.workingState);
-
-      const storedView = (await browser.storage.session.get(OBJECT_VIEW_STORAGE_KEY))[
-        OBJECT_VIEW_STORAGE_KEY
-      ];
-      const nextView = addObjectToView(
-        storedView,
-        staged.stagedObjectId,
-        draft.workingState.objects,
-      );
-      await browser.storage.session.set({
-        [OBJECT_VIEW_STORAGE_KEY]: nextView,
-      });
-
-      for (const link of plan.existingReferenceLinks) {
-        markImportObjectLinked(
-          session,
-          link.importKey,
-          link.targetObjectId,
-          now,
-        );
-      }
-
-      markImportObjectApproved(
-        session,
-        previewId,
-        staged.stagedObjectId,
-        now,
-      );
-      await writeImportReview(session);
-      setSession({ ...session, previewState: { ...session.previewState } });
-
-      const windowId = windowIdRef.current;
-      if (windowId !== null) {
-        await patchSidepanelUiState(windowId, {
-          workspace: {
-            objectId: staged.stagedObjectId,
-            active: null,
-          },
-        });
-        const focusResponse = (await browser.runtime.sendMessage({
-          type: "BURBOT_COMMIT",
-          op: "FOCUS",
-          windowId,
-          objectId: staged.stagedObjectId,
-        })) as { ok?: boolean };
-        // Approval itself is authoritative. Focusing the workspace is QoL only.
-        if (!focusResponse?.ok) {
-          // The remembered objectId above still restores the correct object
-          // when the sidepanel is reopened.
-        }
-      }
-
-      window.dispatchEvent(new Event("burbot:commit-changed"));
-      window.dispatchEvent(new CustomEvent("burbot:import-review-changed"));
+  async function approveAll() {
+    if (!proposal || busy || !summaryOpen) return;
+    setBusy(true);
+    setError("");
+    try {
+      await applyProposal(proposal, false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -773,27 +784,31 @@ export function ImportReviewPanel() {
   }
 
   async function rejectSelected() {
-    if (!session?.selectedObjectId) return;
-    markImportObjectRejected(
-      session,
-      session.selectedObjectId,
-      new Date().toISOString(),
-    );
-    await writeImportReview(session);
-    setSession({ ...session });
-    window.dispatchEvent(new CustomEvent("burbot:import-review-changed"));
+    if (!session?.selectedObjectId || busy) return;
+    const updated = { ...session, statusByObjectId: { ...session.statusByObjectId } };
+    markImportObjectRejected(updated, session.selectedObjectId, new Date().toISOString());
+    try {
+      await writeImportReview(updated, session);
+      setSession(updated);
+      window.dispatchEvent(new CustomEvent("burbot:import-review-changed", { detail: { applied: true } }));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      await refresh();
+    }
   }
 
   async function restoreSelected() {
-    if (!session?.selectedObjectId) return;
-    restoreRejectedImportObject(
-      session,
-      session.selectedObjectId,
-      new Date().toISOString(),
-    );
-    await writeImportReview(session);
-    setSession({ ...session });
-    window.dispatchEvent(new CustomEvent("burbot:import-review-changed"));
+    if (!session?.selectedObjectId || busy) return;
+    const updated = { ...session, statusByObjectId: { ...session.statusByObjectId } };
+    restoreRejectedImportObject(updated, session.selectedObjectId, new Date().toISOString());
+    try {
+      await writeImportReview(updated, session);
+      setSession(updated);
+      window.dispatchEvent(new CustomEvent("burbot:import-review-changed", { detail: { applied: true } }));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      await refresh();
+    }
   }
 
   async function closeReview() {
@@ -874,18 +889,28 @@ export function ImportReviewPanel() {
     );
   }
 
+  const comparisons = proposal?.approval.objects;
+  const selected = view.objects.find((object) => object.id === view.selectedObjectId);
+  const selectedComparison = selected && comparisons?.get(selected.id);
+  const existingTarget = selectedComparison?.targetLabel;
+  const showOriginalData = !selectedComparison?.groups.length || inspectedImportId === selected?.id;
+  const visibleObjects = view.objects.filter((object) => {
+    if (filter === "ALL") return true;
+    if (filter === "APPROVED" || filter === "REJECTED") return object.status === filter;
+    return object.status === "PENDING" && comparisons?.get(object.id)?.status === filter;
+  });
   const groups = ["operator", "project", "recruitment"].map((type) => ({
     type,
     label: groupLabel(type),
-    objects: view.objects.filter(
-      (object) =>
-        object.type === type ||
-        (type === "recruitment" && object.type === "nabor"),
-    ),
+    limit: groupLimits[type] ?? 50,
+    objects: visibleObjects.filter((object) =>
+      object.type === type || (type === "recruitment" && object.type === "nabor")),
   }));
-  const selected = view.objects.find(
-    (object) => object.id === view.selectedObjectId,
-  );
+  const blocked = view.objects.flatMap((object) => {
+    const comparison = comparisons?.get(object.id);
+    return comparison?.status === "CONFLICT" && object.status === "PENDING"
+      ? [{ id: object.id, label: object.label, issues: comparison.issues }] : [];
+  });
   const importedFieldNames = new Set(
     selected
       ? session.importedFieldsByObjectId[selected.id] ?? []
@@ -947,6 +972,10 @@ export function ImportReviewPanel() {
               </small>
             </div>
             <div className="import-review-header-actions">
+              <button type="button" className="primary" disabled={busy || !view.pendingCount}
+                onClick={() => { setError(""); setSummaryOpen(true); if (!proposal && !progress) refreshComparison(); }}>
+                Akceptuj wszystkie ({view.pendingCount ?? 0})
+              </button>
               <button
                 type="button"
                 className="text-button"
@@ -978,8 +1007,27 @@ export function ImportReviewPanel() {
             />
           </div>
 
+          {notice && <p className="import-bulk-feedback" role="status">{notice}</p>}
+          {!summaryOpen && progress && <div className="import-bulk-feedback" role="status">
+            Porównywanie {progress.done} z {progress.total}
+            <button type="button" className="text-button" onClick={cancelComparison}>Przerwij</button>
+          </div>}
+          {!summaryOpen && comparisonError && <div className="import-bulk-feedback">
+            <span role="alert">{comparisonError}</span>
+            <button type="button" className="text-button" onClick={refreshComparison}>Odśwież porównanie</button>
+          </div>}
           <div className="import-review-layout">
             <aside className="import-review-list">
+              <label className="import-diff-filter">
+                Pokaż obiekty
+                <select value={filter} onChange={(event) => {
+                  setFilter(event.currentTarget.value as ChangeFilter);
+                  setGroupLimits({});
+                }}>
+                  {Object.entries(changeFilters).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+                </select>
+              </label>
+              {!visibleObjects.length && <p>Brak obiektów dla tego filtra.</p>}
               {groups.map(
                 (group) =>
                   group.objects.length > 0 && (
@@ -988,7 +1036,7 @@ export function ImportReviewPanel() {
                         {group.label}
                         <span>{group.objects.length}</span>
                       </summary>
-                      {group.objects.map((object) => (
+                      {group.objects.slice(0, group.limit).map((object) => (
                         <button
                           key={object.id}
                           type="button"
@@ -997,29 +1045,17 @@ export function ImportReviewPanel() {
                           }${object.status === "APPROVED" ? "approved" : object.status === "REJECTED" ? "rejected" : ""}`}
                           onClick={() => void select(object.id)}
                         >
-                          <span>{object.label}</span>
-                          <small>
-                            {object.status === "APPROVED"
-                              ? "zaakceptowano"
-                              : object.status === "REJECTED"
-                                ? "odrzucono"
-                                : [
-                                  object.evidenceCount
-                                    ? `${object.evidenceCount} ev`
-                                    : "",
-                                  object.fileCount ? `${object.fileCount} plik` : "",
-                                  object.financingCount
-                                    ? `${object.financingCount} fin.`
-                                    : "",
-                                  object.documentCount
-                                    ? `${object.documentCount} dok.`
-                                    : "",
-                                ]
-                                  .filter(Boolean)
-                                  .join(" · ") || "do sprawdzenia"}
-                          </small>
+                          <span title={object.label}>{object.label.length > 120 ? object.label.slice(0, 120) + "…" : object.label}</span>
+                          <small className="import-change-badge" data-status={
+                            object.status === "PENDING" ? comparisons?.get(object.id)?.status : object.status
+                          }>{changeBadge(object.status, comparisons?.get(object.id))}</small>
                         </button>
                       ))}
+                      {group.limit < group.objects.length && (
+                        <button type="button" className="text-button" onClick={() =>
+                          setGroupLimits({ ...groupLimits, [group.type]: group.limit + 50 })
+                        }>Pokaż kolejne ({group.objects.length - group.limit})</button>
+                      )}
                     </details>
                   ),
               )}
@@ -1035,6 +1071,27 @@ export function ImportReviewPanel() {
                     </div>
                   </div>
 
+                  {selectedComparison && proposal && <ImportObjectComparison
+                    key={`comparison-${selected.id}`} comparison={selectedComparison} current={proposal.current}
+                    proposed={proposal.approval.proposedState} committed={proposal.committed}
+                  />}
+                  <ImportReviewEvidence
+                    session={session}
+                    entries={view.evidence}
+                    busy={busy}
+                    onOpen={(entry) => void openCitation(entry)}
+                    onHighlight={(entry) => void openCitation(entry, true)}
+                    onRetry={(entry) => void retryCitation(entry)}
+                    onDraft={(entry) => void createCitationDraft(entry)}
+                  />
+                  <details key={`original-${selected.id}`} className="import-review-original" open={showOriginalData}
+                    onToggle={(event) => {
+                      if (selectedComparison?.groups.length) {
+                        setInspectedImportId(event.currentTarget.open ? selected.id : null);
+                      }
+                    }}>
+                    <summary>Zaimportowane dane i źródła</summary>
+                  {showOriginalData && <>
                   {sourceUrls.length > 0 && (
                     <div className="import-review-sources">
                       {sourceUrls.map((url) => (
@@ -1112,15 +1169,6 @@ export function ImportReviewPanel() {
                     </div>
                   </section>
 
-                  <ImportReviewEvidence
-                    session={session}
-                    entries={view.evidence}
-                    busy={busy}
-                    onOpen={(entry) => void openCitation(entry)}
-                    onHighlight={(entry) => void openCitation(entry, true)}
-                    onRetry={(entry) => void retryCitation(entry)}
-                    onDraft={(entry) => void createCitationDraft(entry)}
-                  />
 
                   {view.files.length > 0 && (
                     <section className="import-review-section">
@@ -1298,13 +1346,16 @@ export function ImportReviewPanel() {
                     </section>
                   ))}
 
+                  </>}
+                  </details>
+
                   <p className="import-review-hint">
                     Zaakceptowane dane możesz dopracować w Obiektach i porównać w Zapisie zmian.
                   </p>
                   {existingTarget && selected.status !== "APPROVED" && (
                     <div className="import-review-update-existing">
                       <strong>Aktualizacja istniejącego obiektu</strong>
-                      <span>{existingTarget.label}</span>
+                      <span>{existingTarget}</span>
                       <small>
                         Akceptacja zaktualizuje istniejący obiekt.
                         ID pozostanie bez zmian i duplikat nie zostanie utworzony.
@@ -1353,7 +1404,7 @@ export function ImportReviewPanel() {
                         <button
                           type="button"
                           className="primary import-review-approve"
-                          disabled={busy}
+                          disabled={busy || selectedComparison?.groups.some((group) => group.status === "CONFLICT")}
                           onClick={() => void approve()}
                         >
                           {existingTarget
@@ -1367,9 +1418,17 @@ export function ImportReviewPanel() {
               ) : (
                 <p>Wybierz obiekt do sprawdzenia.</p>
               )}
-              {error && <p className="commit-error">{error}</p>}
+              {error && !summaryOpen && <p className="commit-error" role="alert">{error}</p>}
             </div>
           </div>
+          {summaryOpen && <BulkImportDialog
+            summary={proposal?.approval.summary} progress={progress} busy={busy} conflicts={blocked}
+            error={error || comparisonError}
+            onCancel={() => { setSummaryOpen(false); setError(""); cancelComparison(); }}
+            onConfirm={() => void approveAll()}
+            onInspect={(id) => { setSummaryOpen(false); setFilter("CONFLICT"); void select(id); }}
+            onRetry={refreshComparison}
+          />}
         </div>
       )}
     </section>

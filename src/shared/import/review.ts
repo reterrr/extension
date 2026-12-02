@@ -1,3 +1,5 @@
+import { indexReviewState } from "../commits/stateIndex";
+import { importIdentityIndex } from "./approvalIdentity";
 import { acceptedReviewValues } from "./reviewSelection";
 import { finishPortableEvidence, hasTextEvidence, isAiImport, portableProof, portableSnapshot, sameEvidenceValue } from "./provenance.js";
 import { prepareAiImport } from "./aiInput";
@@ -243,22 +245,20 @@ function editorValue(value: unknown): string {
   return String(value);
 }
 
+function reviewFields(object: LegacyStoredObject, rules: NonNullable<LegacyStorageState["rules"]>) {
+  return Object.entries(BurbotSchema[object.type]?.fields ?? {}).filter(
+    ([field, definition]) => !definition.reviewHidden &&
+      (!definition.legacy || BurbotCore.hasValue(object.values[field]) ||
+        rules.some((rule) => BurbotCore.matches(rule, object.id, field))),
+  );
+}
+
 function fieldViews(
   session: ImportReviewSession,
   object: LegacyStoredObject | undefined,
 ): ImportReviewFieldView[] {
   if (!object) return [];
-  const fields = BurbotSchema[object.type]?.fields ?? {};
-  return Object.entries(fields)
-    .filter(
-      ([field, definition]) =>
-        !definition.reviewHidden &&
-        (!definition.legacy ||
-          BurbotCore.hasValue(object.values[field]) ||
-          session.previewState.rules.some((rule) =>
-            BurbotCore.matches(rule, object.id, field),
-          )),
-    )
+  return reviewFields(object, session.previewState.rules)
     .map(([field, rawDefinition]) => {
       const definition = rawDefinition as Record<string, unknown>;
       const value = object.values[field];
@@ -379,16 +379,11 @@ function linkedPhysicalFile(
 }
 
 function representedDocumentFileIds(
-  session: ImportReviewSession,
-  object: LegacyStoredObject | undefined,
+  files: LegacyStoredFileSource[],
+  documents: LegacyStoredDocumentRequirement[],
 ): Set<string> {
-  if (!object) return new Set();
-  const files = (session.previewState.fileSources ?? []).filter(
-    (source) => source.objectId === object.id,
-  );
   const represented = new Set<string>();
-  for (const row of session.previewState.documentRequirements ?? []) {
-    if (row.objectId !== object.id) continue;
+  for (const row of documents) {
     const linked = linkedPhysicalFile(row, files);
     if (linked) represented.add(linked.id);
   }
@@ -400,12 +395,10 @@ function fileViews(
   object: LegacyStoredObject | undefined,
 ): ImportReviewFileView[] {
   if (!object) return [];
-  const represented = representedDocumentFileIds(session, object);
-  return (session.previewState.fileSources ?? [])
-    .filter(
-      (source) =>
-        source.objectId === object.id && !represented.has(source.id),
-    )
+  const files = (session.previewState.fileSources ?? []).filter((row) => row.objectId === object.id);
+  const documents = (session.previewState.documentRequirements ?? []).filter((row) => row.objectId === object.id);
+  const represented = representedDocumentFileIds(files, documents);
+  return files.filter((source) => !represented.has(source.id))
     .map((source) => ({
       id: source.id,
       name: source.name,
@@ -605,27 +598,26 @@ export function importReviewView(
   }
 
   const object = selectedObject(session);
+  const index = indexReviewState(session.previewState);
   const objects = session.objectOrder
-    .map((id) => session.previewState.objects.find((entry) => entry.id === id))
+    .map((id) => index.objects.get(id))
     .filter((entry): entry is LegacyStoredObject => Boolean(entry))
-    .map((entry) => ({
-      id: entry.id,
-      type: entry.type,
-      label: BurbotCore.displayName(entry),
-      status: session.statusByObjectId[entry.id] ?? "PENDING",
-      fieldCount: fieldViews(session, entry).length,
-      evidenceCount: Object.values(entry.evidence ?? {}).reduce(
-        (sum, entries) => sum + entries.length,
-        0,
-      ) + (session.previewState.importTargetEvidence ?? []).filter((proof) => proof.objectId === entry.id).length,
-      fileCount: fileViews(session, entry).length,
-      financingCount: (session.previewState.financingRules ?? []).filter(
-        (row) => row.objectId === entry.id,
-      ).length,
-      documentCount: (session.previewState.documentRequirements ?? []).filter(
-        (row) => row.objectId === entry.id,
-      ).length,
-    }));
+    .map((entry) => {
+      const files = index.rows("fileSources", entry.id) as unknown as LegacyStoredFileSource[];
+      const documents = index.rows("documentRequirements", entry.id) as unknown as LegacyStoredDocumentRequirement[];
+      return {
+        id: entry.id,
+        type: entry.type,
+        label: BurbotCore.displayName(entry),
+        status: session.statusByObjectId[entry.id] ?? "PENDING",
+        fieldCount: reviewFields(entry, index.rows("rules", entry.id) as unknown as LegacyStorageState["rules"]).length,
+        evidenceCount: Object.values(entry.evidence ?? {}).reduce((sum, entries) => sum + entries.length, 0) +
+          index.rows("importTargetEvidence", entry.id).length,
+        fileCount: files.length - representedDocumentFileIds(files, documents).size,
+        financingCount: index.rows("financingRules", entry.id).length,
+        documentCount: documents.length,
+      };
+    });
 
   const approvedCount = objects.filter((entry) => entry.status === "APPROVED").length;
   const rejectedCount = objects.filter((entry) => entry.status === "REJECTED").length;
@@ -964,63 +956,12 @@ function importedSourceForFile(
   return source;
 }
 
-function normalizedIdentity(value: unknown): string {
-  return String(value ?? "")
-    .normalize("NFKC")
-    .trim()
-    .toLocaleLowerCase("pl-PL");
-}
-
-function uniqueExistingMatch(
-  objects: LegacyStoredObject[],
-  predicate: (object: LegacyStoredObject) => boolean,
-): LegacyStoredObject | undefined {
-  const matches = objects.filter(predicate);
-  return matches.length === 1 ? matches[0] : undefined;
-}
-
 export function findExistingImportObjectMatch(
   imported: LegacyStoredObject,
   state: LegacyStorageState | undefined,
 ): LegacyStoredObject | undefined {
-  if (!state) return undefined;
-  const candidates = state.objects.filter((object) => object.type === imported.type);
-  if (!candidates.length) return undefined;
-
-  if (imported.importKey) {
-    const byStableKey = uniqueExistingMatch(
-      candidates,
-      (object) =>
-        object.importKey === imported.importKey ||
-        String(object.id) === imported.importKey,
-    );
-    if (byStableKey) return byStableKey;
-  }
-
-  if (imported.type === "project") {
-    const number = normalizedIdentity(imported.values.number);
-    if (number) {
-      const byNumber = uniqueExistingMatch(
-        candidates,
-        (object) => normalizedIdentity(object.values.number) === number,
-      );
-      if (byNumber) return byNumber;
-    }
-  }
-
-  if (imported.type === "operator") {
-    const nip = String(imported.values.nip ?? "").replace(/\D/g, "");
-    if (nip) {
-      const byNip = uniqueExistingMatch(
-        candidates,
-        (object) =>
-          String(object.values.nip ?? "").replace(/\D/g, "") === nip,
-      );
-      if (byNip) return byNip;
-    }
-  }
-
-  return undefined;
+  const match = importIdentityIndex(state?.objects ?? [])(imported);
+  return match.target;
 }
 
 export function buildImportApprovalPlan(
@@ -1028,6 +969,7 @@ export function buildImportApprovalPlan(
   objectId: string,
   existingState?: LegacyStorageState,
 ): ImportApprovalPlan {
+  const originalObject = session.previewState.objects.find((entry) => entry.id === objectId);
   session = acceptedReviewValues(session, objectId);
   const object = session.previewState.objects.find((entry) => entry.id === objectId);
   if (!object?.importKey) throw new Error("Imported object not found.");
@@ -1035,7 +977,9 @@ export function buildImportApprovalPlan(
     throw new Error("This imported object is already approved.");
   }
 
-  const existingTarget = findExistingImportObjectMatch(object, existingState);
+  const existingMatch = importIdentityIndex(existingState?.objects ?? [])(originalObject ?? object);
+  if (existingMatch.issue) throw new Error(existingMatch.issue);
+  const existingTarget = existingMatch.target;
   const references = referencedObjects(session, object);
   const referencePatches: ImportApprovalReferencePatch[] = [];
   const operatorReferencePatches: ImportApprovalOperatorReferencePatch[] = [];

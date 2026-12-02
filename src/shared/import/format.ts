@@ -761,8 +761,29 @@ function isReference(value: unknown): value is ImportReference {
   return isRecord(value) && Object.keys(value).length === 1 && typeof value.$ref === "string";
 }
 
-function codepointSlice(text: string, start: number, end: number): string {
-  return Array.from(text).slice(start, end).join("");
+const supplementaryByText = new Map<string, number[]>();
+
+function supplementaryCharacters(text: string): number[] {
+  const cached = supplementaryByText.get(text);
+  if (cached) return cached;
+  const positions = Array.from(text.matchAll(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g),
+    (match, index) => match.index - index);
+  // Snapshots may be shared by hundreds of objects. Bound the text retained
+  // outside an import and index only the positions that differ from UTF-16.
+  if (supplementaryByText.size >= 8) supplementaryByText.delete(supplementaryByText.keys().next().value!);
+  supplementaryByText.set(text, positions);
+  return positions;
+}
+
+function codeUnitOffset(supplementary: number[], point: number): number {
+  let lo = 0;
+  let hi = supplementary.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (supplementary[mid] < point) lo = mid + 1;
+    else hi = mid;
+  }
+  return point + lo;
 }
 
 function unifiedRequirementFromMetadata(
@@ -888,11 +909,13 @@ function storeEvidence(
     }
     const source = sourceByKey.get(entry.source);
     if (!source) throw new Error(`Unknown evidence source: ${entry.source}.`);
-    const textLength = Array.from(source.snapshot.text).length;
+    const { text } = source.snapshot;
+    const positions = supplementaryCharacters(text);
+    const textLength = text.length - positions.length;
     if (entry.char_end > textLength) {
       throw new Error(`Evidence range for ${itemKey}.${field} is outside source ${entry.source}.`);
     }
-    const actual = codepointSlice(source.snapshot.text, entry.char_start, entry.char_end);
+    const actual = text.slice(codeUnitOffset(positions, entry.char_start), codeUnitOffset(positions, entry.char_end));
     if (actual !== entry.raw_value) {
       throw new Error(
         `Evidence mismatch for ${itemKey}.${field}: source text at [${entry.char_start}, ${entry.char_end}) does not equal raw_value.`,

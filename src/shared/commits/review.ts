@@ -23,7 +23,7 @@ const COLLECTIONS: Record<string, { label: string; kind: string }> = {
 };
 const ATTACHMENTS = ["rules", "fieldEvidence", "importTargetEvidence"];
 const ALL_ROWS = [...Object.keys(COLLECTIONS), ...ATTACHMENTS];
-const OMIT_DETAILS = new Set([
+export const OMIT_REVIEW_DETAILS = new Set([
   "id",
   "objectId",
   "importKey",
@@ -93,6 +93,7 @@ function snapshot(
   index: ReviewStateIndex,
   objectId: string,
   target: ReviewTarget,
+  identify: (row: Row) => string = rowKey,
 ): Row | null {
   const object = index.objects.get(objectId);
   if (target.kind === "object")
@@ -127,7 +128,7 @@ function snapshot(
     return value;
   }
   return {
-    row: index.row(target.collection!, objectId, target.key, rowKey),
+    row: index.row(target.collection!, objectId, target.key, identify),
     attachments,
   };
 }
@@ -155,83 +156,98 @@ function rowLabel(key: string, row: Row, index: ReviewStateIndex): string {
     row.label || row.name || row.document_type_key || row.field || "Dokument",
   );
 }
+function collectObjectSnapshots(
+  base: ReviewStateIndex,
+  working: ReviewStateIndex,
+  objectId: string,
+  result: StoredReviewChange[],
+  includeUnchanged: boolean,
+): StoredReviewChange[] {
+  const before = base.objects.get(objectId);
+  const after = working.objects.get(objectId);
+  const object = after ?? before;
+  if (!object) return result;
+  const identify = includeUnchanged ? (row: Row) => String(row.id ?? rowKey(row)) : rowKey;
+  const append = (target: ReviewTarget, group: string, title: string) => {
+    const old = snapshot(base, objectId, target, identify),
+      next = snapshot(working, objectId, target, identify);
+    if (!includeUnchanged && stable(old) === stable(next)) return;
+    result.push({
+      id: JSON.stringify([
+        objectId,
+        target.kind,
+        target.collection ?? "",
+        target.key,
+      ]),
+      objectId,
+      objectType: object.type,
+      objectLabel: label(object),
+      target,
+      group,
+      label: title,
+      before: includeUnchanged ? old : copy(old),
+      after: includeUnchanged ? next : copy(next),
+    });
+  };
+  if (!after) {
+    append({ kind: "object", key: "object" }, "Obiekt", "Usunięcie obiektu");
+    return result;
+  }
+  const start = result.length;
+  const fields = new Set([
+    ...Object.keys(before?.values ?? {}),
+    ...Object.keys(after.values),
+    ...Object.keys(before?.evidence ?? {}),
+    ...Object.keys(after.evidence ?? {}),
+    ...Object.keys(before?.manualFields ?? {}),
+    ...Object.keys(after.manualFields ?? {}),
+  ]);
+  for (const index of [base, working])
+    for (const key of ATTACHMENTS)
+      for (const row of index.rows(key, objectId)) {
+        const target = row.target as { kind?: string } | undefined;
+        if (!target || target.kind === "object")
+          fields.add(String(row.field));
+      }
+  for (const field of fields)
+    if (field !== "last_checked_at")
+      append({ kind: "field", key: field }, "Pola", field);
+  for (const key of ["sourceUrl", "importKey"])
+    append({ kind: "property", key }, "Pola", key);
+  for (const [key, definition] of Object.entries(COLLECTIONS)) {
+    const oldRows = base.rows(key, objectId),
+      nextRows = working.rows(key, objectId);
+    const rowIds = new Set([...oldRows, ...nextRows].map(identify));
+    for (const rowId of rowIds) {
+      const row =
+        working.row(key, objectId, rowId, identify) ??
+        base.row(key, objectId, rowId, identify)!;
+      append(
+        { kind: "row", collection: key, key: rowId },
+        definition.label,
+        rowLabel(key, row, working),
+      );
+    }
+  }
+  if (!before && result.length === start)
+    append({ kind: "object", key: "object" }, "Obiekt", "Nowy obiekt");
+  return result;
+}
+
+export function importComparisonSnapshots(
+  before: LegacyStorageState,
+  after: LegacyStorageState,
+  objectId: string,
+): StoredReviewChange[] {
+  return collectObjectSnapshots(indexReviewState(before), indexReviewState(after), objectId, [], true);
+}
+
 export function reviewChanges(draft: DraftCommit): StoredReviewChange[] {
   const result: StoredReviewChange[] = [];
   const base = indexReviewState(draft.baseState);
   const working = indexReviewState(draft.workingState);
-  const ids = new Set(
-    [...draft.baseState.objects, ...draft.workingState.objects].map(
-      (object) => object.id,
-    ),
-  );
-  for (const objectId of ids) {
-    const before = base.objects.get(objectId);
-    const after = working.objects.get(objectId);
-    const object = after ?? before!;
-    const append = (target: ReviewTarget, group: string, title: string) => {
-      const old = snapshot(base, objectId, target),
-        next = snapshot(working, objectId, target);
-      if (stable(old) === stable(next)) return;
-      result.push({
-        id: JSON.stringify([
-          objectId,
-          target.kind,
-          target.collection ?? "",
-          target.key,
-        ]),
-        objectId,
-        objectType: object.type,
-        objectLabel: label(object),
-        target,
-        group,
-        label: title,
-        before: copy(old),
-        after: copy(next),
-      });
-    };
-    if (!after) {
-      append({ kind: "object", key: "object" }, "Obiekt", "Usunięcie obiektu");
-      continue;
-    }
-    const start = result.length;
-    const fields = new Set([
-      ...Object.keys(before?.values ?? {}),
-      ...Object.keys(after.values),
-      ...Object.keys(before?.evidence ?? {}),
-      ...Object.keys(after.evidence ?? {}),
-      ...Object.keys(before?.manualFields ?? {}),
-      ...Object.keys(after.manualFields ?? {}),
-    ]);
-    for (const index of [base, working])
-      for (const key of ATTACHMENTS)
-        for (const row of index.rows(key, objectId)) {
-          const target = row.target as { kind?: string } | undefined;
-          if (!target || target.kind === "object")
-            fields.add(String(row.field));
-        }
-    for (const field of fields)
-      if (field !== "last_checked_at")
-        append({ kind: "field", key: field }, "Pola", field);
-    for (const key of ["sourceUrl", "importKey"])
-      append({ kind: "property", key }, "Pola", key);
-    for (const [key, definition] of Object.entries(COLLECTIONS)) {
-      const oldRows = base.rows(key, objectId),
-        nextRows = working.rows(key, objectId);
-      const rowIds = new Set([...oldRows, ...nextRows].map(rowKey));
-      for (const rowId of rowIds) {
-        const row =
-          working.row(key, objectId, rowId, rowKey) ??
-          base.row(key, objectId, rowId, rowKey)!;
-        append(
-          { kind: "row", collection: key, key: rowId },
-          definition.label,
-          rowLabel(key, row, working),
-        );
-      }
-    }
-    if (!before && result.length === start)
-      append({ kind: "object", key: "object" }, "Obiekt", "Nowy obiekt");
-  }
+  const ids = new Set([...draft.baseState.objects, ...draft.workingState.objects].map((object) => object.id));
+  for (const objectId of ids) collectObjectSnapshots(base, working, objectId, result, false);
   return groupOperatorRoles([base, working], result);
 }
 
@@ -445,7 +461,7 @@ function item(
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
     if (
       ((change.target.kind === "row" || change.target.kind === "object") &&
-        OMIT_DETAILS.has(key)) ||
+        OMIT_REVIEW_DETAILS.has(key)) ||
       stable(before[key]) === stable(after[key])
     )
       continue;

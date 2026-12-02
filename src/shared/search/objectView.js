@@ -54,10 +54,16 @@ export function objectsInView(objects, view) {
 
 
 export function addObjectToView(view, objectId, objects = [], now = new Date().toISOString()) {
-  const id = String(objectId ?? "").trim();
-  if (!id) throw new Error("Object id is required.");
+  return addObjectsToView(view, [objectId], objects, now);
+}
+
+export function addObjectsToView(view, ids, objects = [], now = new Date().toISOString()) {
   const existing = new Set((objects ?? []).map((object) => String(object.id)));
-  if (!existing.has(id)) throw new Error("Object does not exist.");
+  const additions = ids.map((objectId) => String(objectId ?? "").trim());
+  for (const id of additions) {
+    if (!id) throw new Error("Object id is required.");
+    if (!existing.has(id)) throw new Error("Object does not exist.");
+  }
   const current = normalizeObjectView(view, objects) ?? {
     version: 1,
     objectIds: [],
@@ -67,7 +73,7 @@ export function addObjectToView(view, objectId, objects = [], now = new Date().t
   };
   return {
     ...current,
-    objectIds: [...new Set([...current.objectIds, id])],
+    objectIds: [...new Set([...current.objectIds, ...additions])],
     createdAt: current.createdAt || String(now),
   };
 }
