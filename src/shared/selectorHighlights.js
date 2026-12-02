@@ -1,3 +1,4 @@
+import { hasTextEvidence, sourceIdentity } from "./import/provenance.js";
 export const IMPORT_EVIDENCE_LOCATOR_STORAGE_KEY =
   "burbot:import-evidence-locators:v1";
 
@@ -95,7 +96,13 @@ function cleanText(value) {
   return String(value ?? "").replace(/\s+/g, " ").trim();
 }
 
+function sameImportedPage(sourceUrl, pageUrl, proof) {
+  return proof.provenance ? sourceIdentity(sourceUrl) === sourceIdentity(pageUrl)
+    : sameSelectorPage(sourceUrl, pageUrl);
+}
+
 function importedEvidenceQuote(source, evidence, indexes) {
+  if (!hasTextEvidence(evidence)) return null;
   const text = source?.snapshot?.text;
   if (typeof text !== "string") return null;
   let codepoints = indexes.get(source);
@@ -152,6 +159,7 @@ export function importedEvidenceLocatorKeys(state) {
   for (const object of state?.objects ?? []) {
     for (const [field, entries] of Object.entries(object.evidence ?? {})) {
       entries.forEach((evidence, index) => {
+        if (!hasTextEvidence(evidence)) return;
         keys.add(
           importedEvidenceLocatorKey(
             object.id,
@@ -164,7 +172,7 @@ export function importedEvidenceLocatorKeys(state) {
     }
   }
   for (const entry of state?.importTargetEvidence ?? []) {
-    keys.add(importedTargetEvidenceLocatorKey(entry));
+    if (hasTextEvidence(entry)) keys.add(importedTargetEvidenceLocatorKey(entry));
   }
   return keys;
 }
@@ -189,7 +197,7 @@ export function buildImportedEvidenceAnchorRequests(
         if (
           !source?.url ||
           source.type !== "HTML" ||
-          !sameSelectorPage(source.url, pageUrl)
+          !sameImportedPage(source.url, pageUrl, evidence)
         ) {
           return;
         }
@@ -210,6 +218,7 @@ export function buildImportedEvidenceAnchorRequests(
           field: String(field),
           sourceUrl: source.url,
           quote,
+          ...(evidence.provenance ? { strict: true } : {}),
           ...(cached &&
           sameSelectorPage(cached.pageUrl ?? source.url, source.url)
             ? { cached }
@@ -224,7 +233,7 @@ export function buildImportedEvidenceAnchorRequests(
     if (
       !source?.url ||
       source.type !== "HTML" ||
-      !sameSelectorPage(source.url, pageUrl)
+      !sameImportedPage(source.url, pageUrl, entry)
     ) {
       continue;
     }
@@ -240,6 +249,7 @@ export function buildImportedEvidenceAnchorRequests(
       field: String(entry.field),
       sourceUrl: source.url,
       quote,
+      ...(entry.provenance ? { strict: true } : {}),
       ...(cached &&
       sameSelectorPage(cached.pageUrl ?? source.url, source.url)
         ? { cached }
@@ -380,7 +390,7 @@ export function buildStoredSelectorHighlights(
         if (
           !source?.url ||
           source.type !== "HTML" ||
-          !sameSelectorPage(source.url, pageUrl)
+          !sameImportedPage(source.url, pageUrl, evidence)
         ) {
           return;
         }
@@ -400,6 +410,7 @@ export function buildStoredSelectorHighlights(
           typeof cached.selector === "string" &&
           cached.selector &&
           sameSelectorPage(cached.pageUrl ?? source.url, source.url);
+        if (evidence.provenance && !cachedUsable) return;
 
         const selector = cachedUsable ? cached.selector : "body";
         const resolvedQuote =
@@ -430,7 +441,7 @@ export function buildStoredSelectorHighlights(
     if (
       !source?.url ||
       source.type !== "HTML" ||
-      !sameSelectorPage(source.url, pageUrl)
+      !sameImportedPage(source.url, pageUrl, entry)
     ) {
       continue;
     }
@@ -445,6 +456,7 @@ export function buildStoredSelectorHighlights(
       typeof cached.selector === "string" &&
       cached.selector &&
       sameSelectorPage(cached.pageUrl ?? source.url, source.url);
+    if (entry.provenance && !cachedUsable) continue;
 
     const selector = cachedUsable ? cached.selector : "body";
     const resolvedQuote =

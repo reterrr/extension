@@ -88,6 +88,15 @@ export function discoverSources(
     return key;
   }
 
+  const cite = (target: string, proof: import("../types/legacy-storage").ImportedEvidence, marker: string) => {
+    if (proof.sourceId)
+      for (const key of aliases.get(importedKey(proof.sourceId)) ?? [])
+        addIndex(evidencePages, target, key);
+    if (proof.kind === "source_reference")
+      addIndex(evidencePages, target,
+        register(sourceType(proof.provenance.source_type ?? "HTML"), proof.provenance.url, marker));
+  };
+
   const importsByKey = new Map<string, Set<string>>();
   const importsByUrl = new Map<string, Set<string>>();
   let pendingEvidence = 0;
@@ -123,9 +132,7 @@ export function discoverSources(
         target,
         (evidenceCounts.get(target) ?? 0) + entries.length,
       );
-      for (const entry of entries)
-        for (const key of aliases.get(importedKey(entry.sourceId)) ?? [])
-          addIndex(evidencePages, target, key);
+      entries.forEach((entry, index) => cite(target, entry, `citation:${object.id}:${field}:${index}`));
     }
   }
   for (const file of state.fileSources ?? []) {
@@ -184,8 +191,7 @@ export function discoverSources(
     const target = targetKey(item.objectId, item.field, item.target);
     pendingEvidence++;
     evidenceCounts.set(target, (evidenceCounts.get(target) ?? 0) + 1);
-    for (const key of aliases.get(importedKey(item.sourceId)) ?? [])
-      addIndex(evidencePages, target, key);
+    cite(target, item, `citation:${item.id}`);
   }
 
   const occurrences = new Map<string, number>();

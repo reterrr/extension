@@ -58,6 +58,9 @@ import {
   copyProjectFundingToRecruitment,
   copyProjectGeographiesToRecruitment,
 } from "../shared/configurationInheritance";
+import { draftEvidenceSelector } from "../shared/import/selectorDraft";
+import { hasTextEvidence, sourceIdentity } from "../shared/import/provenance.js";
+import type { SelectorVersion } from "../../packages/monitoring-agent/src/shared/types/selectors";
 import { discardStaleImportedEvidence } from "../shared/import/evidence";
 import { importDocumentIntoState } from "../shared/import/format";
 import { isPickerSelectionResponse } from "../shared/messaging/picker";
@@ -87,6 +90,7 @@ type CreateObjectType = (typeof CREATE_TYPES)[number];
 const ALLOWED_WRITES = new Set<string>([
   ...SELECTOR_WRITE_OPERATIONS,
   "IMPORT",
+  "SELECTOR_DRAFT_FROM_EVIDENCE",
   "ASSIGN",
   "ASSIGN_PDF",
   "EDIT",
@@ -230,7 +234,11 @@ type EvidenceLocatorRecord = {
 };
 
 type EvidenceLocatorCache = Record<string, EvidenceLocatorRecord>;
-type ResolvedEvidenceLocator = EvidenceLocatorRecord & { key: string };
+type ResolvedEvidenceLocator = EvidenceLocatorRecord & {
+  key: string;
+  draftVersion?: SelectorVersion;
+  rawValue?: string;
+};
 
 let evidenceLocatorCache: EvidenceLocatorCache | null = null;
 const evidenceLocatorSyncByTab = new Map<number, Promise<EvidenceLocatorCache>>();
@@ -290,6 +298,55 @@ async function requestEvidenceLocators(
     : [];
 }
 
+async function selectorDraftFromEvidence(
+  state: LegacyStorageState, message: Record<string, unknown>, now: string,
+): Promise<LegacyStorageState> {
+  const object = state.objects.find((entry) => entry.id === message.objectId);
+  const field = message.field;
+  const tabId = message.tabId;
+  if (!object || typeof field !== "string" || typeof tabId !== "number" ||
+      message.expectedRevision !== state.revision)
+    throw new Error("Dane zmieniły się. Otwórz ponownie dowód w Import Review.");
+  const location = message.targetImportKey;
+  const entries = location === undefined
+    ? (object.evidence?.[field] ?? []).map((proof) => ({ proof, target: undefined }))
+    : (state.importTargetEvidence ?? []).filter((proof) =>
+        proof.objectId === object.id && proof.target.kind === "funding" &&
+        proof.targetImportKey === location && proof.field === field,
+      ).map((proof) => ({ proof, target: proof.target }));
+  const sources = new Map((state.importSources ?? []).map((source) => [source.id, source]));
+  const sourceUrl = sourceIdentity(message.url);
+  const matches = entries.filter(({ proof }) => {
+    const source = proof.sourceId && sources.get(proof.sourceId);
+    return source && source.type === "HTML" && sourceIdentity(source.url) === sourceUrl &&
+      hasTextEvidence(proof) && proof.provenance?.mode === "copy" && proof.provenance.value_status === "verified" &&
+      proof.charStart === message.charStart && proof.charEnd === message.charEnd &&
+      proof.rawValue === message.rawValue && source.snapshot.contentHash === message.sourceHash;
+  });
+  const selected = matches[0];
+  const locations = new Set(matches.map(({ target, proof }) => JSON.stringify([target?.id, proof.sourceId])));
+  if (!selected || locations.size > 1 || !hasTextEvidence(selected.proof))
+    throw new Error("To pole nie ma jednoznacznego, zatwierdzonego cytatu HTML dla tej wartości.");
+  const tab = await browser.tabs.get(tabId);
+  if (!sourceUrl || sourceIdentity(tab.url) !== sourceUrl || tab.status !== "complete")
+    throw new Error("Otwórz najpierw stronę źródłową.");
+  const snapshot = sources.get(selected.proof.sourceId)!.snapshot;
+  const text = Array.from(snapshot.text);
+  const start = selected.proof.charStart;
+  const end = selected.proof.charEnd;
+  const [locator] = await requestEvidenceLocators(tabId, [{
+    key: "selector-draft", objectId: object.id, field,
+    sourceUrl, strict: true, draft: true,
+    quote: { exact: selected.proof.rawValue,
+      prefix: text.slice(Math.max(0, start - 80), start).join(""),
+      suffix: text.slice(end, end + 80).join("") },
+  }], () => true);
+  if (!locator?.draftVersion || locator.draftVersion.status !== "draft" || typeof locator.rawValue !== "string" ||
+      sourceIdentity(locator.pageUrl) !== sourceUrl || sourceIdentity((await browser.tabs.get(tabId)).url) !== sourceUrl)
+    throw new Error("Cytat nie wskazuje jednoznacznego lokatora na aktualnej stronie.");
+  return draftEvidenceSelector(state, object, field, selected.target, locator.pageUrl, locator.draftVersion, locator.rawValue, now);
+}
+
 async function materializeImportedEvidenceForTab(
   tabId: number,
   pageUrl: string,
@@ -324,8 +381,7 @@ async function materializeImportedEvidenceForTab(
     try {
       resolved = await requestEvidenceLocators(tabId, requests, current);
     } catch {
-      if (changed) await writeEvidenceLocatorCache(cache);
-      return cache;
+      if (!current()) return cache;
     }
 
     if (!current()) return cache;
@@ -1564,6 +1620,11 @@ browser.runtime.onMessage.addListener((message: unknown, sender) => {
     let next: LegacyStorageState;
     if (SELECTOR_WRITE_OPERATIONS.some((op) => op === message.op)) {
       next = mutateSelectorState(state, message, now);
+    } else if (message.op === "SELECTOR_DRAFT_FROM_EVIDENCE") {
+      next = await selectorDraftFromEvidence(state, message, now);
+      const current = await readActiveDraft();
+      if (current?.id !== draft.id || current.updatedAt !== draft.updatedAt)
+        throw new Error("Dane zmieniły się podczas odczytu strony. Spróbuj ponownie.");
     } else if (message.op === "IMPORT") {
       next = importDocumentIntoState(
         state,
@@ -1611,8 +1672,8 @@ browser.runtime.onMessage.addListener((message: unknown, sender) => {
           (source) => source.objectId !== message.objectId,
         );
       }
-      discardStaleImportedEvidence(next, state, message);
     }
+    discardStaleImportedEvidence(next, state, message);
     return saveDraftState(draft, next);
   });
 

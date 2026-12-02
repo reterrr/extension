@@ -24,6 +24,8 @@ export interface ImportedSourceSnapshot {
   capturedAt?: string;
   contentHash?: string;
   parserVersion?: string;
+  /** Verified page boundaries in Unicode code points within the snapshot. */
+  pages?: { page: number; start: number; end: number }[];
 }
 
 export interface ImportedSource {
@@ -35,21 +37,56 @@ export interface ImportedSource {
   importedAt: string;
 }
 
-export interface ImportedEvidence {
+export interface ImportProvenance {
+  url: string;
+  mode: "copy" | "reference" | "interpret";
+  status: "resolved" | "ambiguous" | "not_found" | "unavailable" | "reference_only";
+  quote?: string;
+  page?: number;
+  section?: string;
+  prefix?: string;
+  suffix?: string;
+  explanation?: string;
+  char_start?: number;
+  char_end?: number;
+  content_hash?: string;
+  claimed_value?: string | number | boolean;
+  source_type?: ImportSourceType;
+  matched_page?: number;
+  checked_snapshot?: {
+    captured_at?: string;
+    content_hash?: string;
+    parser_version?: string;
+  };
+  value_status?: "verified" | "supporting" | "needs_review" | "conflict";
+}
+
+export interface ImportedTextEvidence {
+  kind?: "text";
   sourceId: string;
   charStart: number;
   charEnd: number;
   rawValue: string;
   normalizedValue?: unknown;
+  provenance?: ImportProvenance;
 }
 
-export interface ImportedTargetEvidence extends ImportedEvidence {
+export interface ImportedSourceReference {
+  kind: "source_reference";
+  provenance: ImportProvenance;
+  /** An explicit source can pin retries to a supplied snapshot. */
+  sourceId?: string;
+}
+
+export type ImportedEvidence = ImportedTextEvidence | ImportedSourceReference;
+
+export type ImportedTargetEvidence = ImportedEvidence & {
   id: string;
   objectId: string;
   field: string;
   target: { kind: string; id: string };
   targetImportKey?: string;
-}
+};
 
 export interface LegacyStoredFieldEvidence {
   id: string;
