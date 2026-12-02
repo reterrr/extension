@@ -1962,7 +1962,7 @@ test("classified physical files migrate to first-class document requirements onc
   assert.equal(bank.requirement, "CONDITIONAL");
   assert.equal(bank.fulfillment_mode, "WITHOUT_OPERATOR_TEMPLATE");
   assert.equal(bank.original_file_source_id, undefined);
-  assert.equal(bank.condition, "Dokument wymagany przy zgłoszeniu.");
+  assert.equal(bank.condition, undefined, "a general purpose must not be invented as a requirement condition");
 
   assert.equal(
     stateMigrations.migrateFileClassificationsToDocumentRequirements(state),

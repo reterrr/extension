@@ -556,7 +556,7 @@ function mutateFileSource(
     const changedFields = new Set<string>();
 
     const setOptionalText = (
-      field: "display_name" | "intended_use",
+      field: "display_name" | "intended_use" | "condition",
       maxLength = 5000,
     ) => {
       if (!Object.prototype.hasOwnProperty.call(metadata, field)) return;
@@ -608,6 +608,14 @@ function mutateFileSource(
     setOptionalEnum("purpose", isFilePurpose);
     setOptionalEnum("client_requirement", isFileClientRequirement);
     setOptionalEnum("signature_requirement", isFileSignatureRequirement);
+    setOptionalText("condition", 1000);
+    if (source.client_requirement === "Warunkowy" && !source.condition?.trim()) {
+      throw new Error("Dla dokumentu warunkowego opisz, kiedy dokument jest wymagany.");
+    }
+    if (source.client_requirement !== "Warunkowy" && source.condition !== undefined) {
+      delete source.condition;
+      changedFields.add("condition");
+    }
 
     const hasFields = metadata.has_fields;
     let nextHasFields: boolean | undefined;
@@ -868,7 +876,6 @@ function mutateDocumentRequirement(
     }
 
     if (
-      row.fulfillment_mode === "WITHOUT_OPERATOR_TEMPLATE" &&
       row.requirement === "CONDITIONAL" &&
       (!row.condition || !row.condition.trim())
     ) {
@@ -904,7 +911,7 @@ function mutateDocumentRequirement(
       // The physical template's metadata is edited on the file source.
       // Never retain workflow fields from a no-template row.
       clearNoTemplateOnlyFields();
-      for (const field of ["condition", "source_url", "source_description"] as const) {
+      for (const field of ["source_url", "source_description"] as const) {
         if ((row as unknown as Record<string, unknown>)[field] !== undefined) {
           delete (row as unknown as Record<string, unknown>)[field];
           changedFields.add(field);
@@ -949,6 +956,7 @@ function mutateDocumentRequirement(
         filePurpose: "purpose",
         fileIntendedUse: "intended_use",
         fileHasFields: "has_fields",
+        fileCondition: "condition",
       } as const;
       const changedMetadata = new Set<string>();
       for (const [inputField, field] of Object.entries(metadataUpdates)) {
@@ -966,6 +974,9 @@ function mutateDocumentRequirement(
           next = raw.trim();
           if (field === "display_name" && (!next || next.length > 500)) {
             throw new Error("Nazwa pliku ma nieprawidłową długość.");
+          }
+          if (field === "condition" && next.length > 1000) {
+            throw new Error("Warunek wymagalności przekracza 1000 znaków.");
           }
           if (field === "intended_use" && next.length > 1000) {
             throw new Error("Cel dokumentu przekracza 1000 znaków.");

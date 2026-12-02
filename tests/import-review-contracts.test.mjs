@@ -238,6 +238,54 @@ test("AI import keeps informational physical files distinct from no-template doc
   assert.equal(standalone.metadata.required_evidence, "Karta Usługi z BUR");
 });
 
+test("conditional operator PDF preserves its condition through review approval and re-import", () => {
+  const document = documentFixture();
+  const file = document.objects[0].files[0];
+  file.key = "FILE_CONDITIONAL";
+  file.metadata = {
+    display_name: "Zaświadczenie o zatrudnieniu",
+    purpose: "Formularz do uzupełnienia",
+    intended_use: "Potwierdzenie zatrudnienia uczestnika.",
+    has_fields: true,
+    client_requirement: "Warunkowy",
+    condition: "Gdy przedsiębiorca deleguje pracownika na usługę BUR.",
+    signature_requirement: "Wymagany podpisany plik",
+  };
+
+  const session = reviewModule.createImportReviewSession(
+    document, "conditional-file.json", ids(), "2026-12-02T12:00:00Z",
+  );
+  const project = session.previewState.objects.find((row) => row.importKey === "project-1");
+  const row = session.previewState.documentRequirements.find(
+    (entry) => entry.objectId === project.id && entry.importKey === "FILE_CONDITIONAL",
+  );
+  const source = session.previewState.fileSources.find(
+    (entry) => entry.objectId === project.id && entry.importKey === "FILE_CONDITIONAL",
+  );
+  assert.equal(row.condition, file.metadata.condition);
+  assert.equal(source.condition, file.metadata.condition);
+  const review = reviewModule.importReviewView(session);
+  assert.ok(review.documents.some(
+    (entry) => entry.fields.some(
+      (field) => field.label === "Kiedy dokument jest wymagany" &&
+        field.value === file.metadata.condition,
+    ),
+  ));
+
+  const approval = reviewModule.buildImportApprovalPlan(session, project.id);
+  const exported = approval.document.objects.find((entry) => entry.key === "project-1");
+  const physical = exported.files.find((entry) => entry.key === "FILE_CONDITIONAL");
+  assert.equal(physical.metadata.condition, file.metadata.condition);
+  assert.equal(physical.without_template, undefined);
+
+  const repeated = reviewModule.createImportReviewSession(
+    approval.document, "conditional-repeat.json", ids(), "2026-12-02T12:00:00Z",
+  );
+  assert.equal(repeated.previewState.documentRequirements.find(
+    (entry) => entry.importKey === "FILE_CONDITIONAL",
+  ).condition, file.metadata.condition);
+});
+
 test("import JSON can set Active View without applying imported data", () => {
   const session = reviewModule.createImportReviewSession(
     documentFixture(),
@@ -690,8 +738,8 @@ test("dynamic documents support operator templates and no-template requirements"
     "Warunkowy",
   );
   assert.equal(
-    Object.prototype.hasOwnProperty.call(portableProject.files[0].metadata, "condition"),
-    false,
+    portableProject.files[0].metadata.condition,
+    "Gdy wnioskodawca korzysta z pomocy de minimis.",
   );
   assert.equal(
     Object.prototype.hasOwnProperty.call(

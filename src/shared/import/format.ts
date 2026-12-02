@@ -740,7 +740,11 @@ function unifiedRequirementFromMetadata(
     // informational regulations and instructions. Requirement is independent.
     row.fulfillment_mode = "OPERATOR_TEMPLATE";
     row.original_file_source_id = linkedFile.id;
-    if (metadata.condition) row.condition = metadata.condition.slice(0, 1000);
+    if (row.requirement === "CONDITIONAL" && metadata.condition?.trim()) {
+      row.condition = metadata.condition.trim().slice(0, 1000);
+    } else {
+      delete row.condition;
+    }
     // A physical operator file/template is one document, not a second
     // no-template delivery requirement. delivery_stage, responsibility and
     // required_evidence belong only to files[] entries with without_template.
@@ -1184,10 +1188,12 @@ export function importDocumentIntoState(
             file.name ??
             technicalName,
         };
-        // Accept old AI formats, but never persist workflow fields on an
-        // operator-provided physical template (even an informational PDF).
+        // Only conditional documents carry a condition; the other workflow
+        // fields remain exclusive to documents without an operator template.
+        if (resolvedMetadata.client_requirement !== "Warunkowy") {
+          delete resolvedMetadata.condition;
+        }
         for (const field of [
-          "condition",
           "delivery_stage",
           "responsibility",
           "required_evidence",
@@ -1205,7 +1211,8 @@ export function importDocumentIntoState(
               "intended_use",
               "client_requirement",
               "signature_requirement",
-            ].includes(field),
+              "condition",
+            ].includes(field) && field in resolvedMetadata,
           ),
         );
         const row: LegacyStoredFileSource = {

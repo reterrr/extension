@@ -475,7 +475,7 @@ function documentViews(
         row.fulfillment_mode === "OPERATOR_TEMPLATE" || Boolean(physicalFile);
       const visibleFields = new Set(
         isOperatorTemplate
-          ? ["label", "requirement", "signature_requirement"]
+          ? ["label", "requirement", "signature_requirement", ...(row.requirement === "CONDITIONAL" ? ["condition"] : [])]
           : [
               "purpose",
               "requirement",
@@ -1213,6 +1213,7 @@ export function buildImportApprovalPlan(
     "intended_use",
     "client_requirement",
     "signature_requirement",
+    "condition",
   ]);
   const requirementMetadata = (
     row: (typeof selectedDocuments)[number],
@@ -1224,8 +1225,8 @@ export function buildImportApprovalPlan(
         intended_use: row.purpose,
         client_requirement: requirementLabel(row.requirement),
         signature_requirement: signatureLabel(row.signature_requirement),
+        ...((withoutTemplate || row.requirement === "CONDITIONAL") ? { condition: row.condition } : {}),
         ...(withoutTemplate ? {
-          condition: row.condition,
           delivery_stage: row.delivery_stage,
           responsibility: row.responsibility,
           required_evidence: row.required_evidence,
