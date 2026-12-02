@@ -109,6 +109,10 @@ The extraction discriminator remains `type` (`text`, `attribute`, `selection`, `
 
 ## Portable JSON import and export
 
+Import Review compares each import with the current View. If a local edit would be overwritten, the comparison shows the saved SQLite value, the current View value, and the proposed value. It includes nested rows and shows source changes separately from business values.
+
+**Akceptuj wszystkie** opens a summary for the pending objects. A confirmed batch stages them in dependency order in View. Resolve any listed conflicts and refresh the comparison to retry. Use **Zapis zmian** when you are ready to commit to SQLite.
+
 The side panel accepts **Burbot Import v1** JSON through **Import JSON**. This is a facts + provenance format, not an extraction-rule format. Imported values never create CSS/XPath selectors or durable extraction rules.
 
 Current reference files:

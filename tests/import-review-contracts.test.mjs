@@ -690,8 +690,8 @@ test("dynamic documents support operator templates and no-template requirements"
     "Warunkowy",
   );
   assert.equal(
-    Object.prototype.hasOwnProperty.call(portableProject.files[0].metadata, "condition"),
-    false,
+    portableProject.files[0].metadata.condition,
+    form.condition,
   );
   assert.equal(
     Object.prototype.hasOwnProperty.call(

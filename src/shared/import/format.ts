@@ -718,8 +718,29 @@ function isReference(value: unknown): value is ImportReference {
   return isRecord(value) && Object.keys(value).length === 1 && typeof value.$ref === "string";
 }
 
-function codepointSlice(text: string, start: number, end: number): string {
-  return Array.from(text).slice(start, end).join("");
+const supplementaryByText = new Map<string, number[]>();
+
+function supplementaryCharacters(text: string): number[] {
+  const cached = supplementaryByText.get(text);
+  if (cached) return cached;
+  const positions = Array.from(text.matchAll(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g),
+    (match, index) => match.index - index);
+  // Snapshots may be shared by hundreds of objects. Bound the text retained
+  // outside an import and index only the positions that differ from UTF-16.
+  if (supplementaryByText.size >= 8) supplementaryByText.delete(supplementaryByText.keys().next().value!);
+  supplementaryByText.set(text, positions);
+  return positions;
+}
+
+function codeUnitOffset(supplementary: number[], point: number): number {
+  let lo = 0;
+  let hi = supplementary.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (supplementary[mid] < point) lo = mid + 1;
+    else hi = mid;
+  }
+  return point + lo;
 }
 
 function unifiedRequirementFromMetadata(
@@ -740,7 +761,11 @@ function unifiedRequirementFromMetadata(
     // informational regulations and instructions. Requirement is independent.
     row.fulfillment_mode = "OPERATOR_TEMPLATE";
     row.original_file_source_id = linkedFile.id;
-    if (metadata.condition) row.condition = metadata.condition.slice(0, 1000);
+    if (row.requirement === "CONDITIONAL" && metadata.condition?.trim()) {
+      row.condition = metadata.condition.trim().slice(0, 1000);
+    } else {
+      delete row.condition;
+    }
     // A physical operator file/template is one document, not a second
     // no-template delivery requirement. delivery_stage, responsibility and
     // required_evidence belong only to files[] entries with without_template.
@@ -826,11 +851,13 @@ function storeEvidence(
   for (const entry of entries) {
     const source = sourceByKey.get(entry.source);
     if (!source) throw new Error(`Unknown evidence source: ${entry.source}.`);
-    const textLength = Array.from(source.snapshot.text).length;
+    const { text } = source.snapshot;
+    const positions = supplementaryCharacters(text);
+    const textLength = text.length - positions.length;
     if (entry.char_end > textLength) {
       throw new Error(`Evidence range for ${itemKey}.${field} is outside source ${entry.source}.`);
     }
-    const actual = codepointSlice(source.snapshot.text, entry.char_start, entry.char_end);
+    const actual = text.slice(codeUnitOffset(positions, entry.char_start), codeUnitOffset(positions, entry.char_end));
     if (actual !== entry.raw_value) {
       throw new Error(
         `Evidence mismatch for ${itemKey}.${field}: source text at [${entry.char_start}, ${entry.char_end}) does not equal raw_value.`,
@@ -1184,10 +1211,10 @@ export function importDocumentIntoState(
             file.name ??
             technicalName,
         };
-        // Accept old AI formats, but never persist workflow fields on an
-        // operator-provided physical template (even an informational PDF).
+        // Conditions belong to conditional documents. Workflow metadata is
+        // specific to requirements without a physical template.
+        if (resolvedMetadata.client_requirement !== "Warunkowy") delete resolvedMetadata.condition;
         for (const field of [
-          "condition",
           "delivery_stage",
           "responsibility",
           "required_evidence",
@@ -1205,7 +1232,8 @@ export function importDocumentIntoState(
               "intended_use",
               "client_requirement",
               "signature_requirement",
-            ].includes(field),
+              "condition",
+            ].includes(field) && Object.hasOwn(resolvedMetadata, field),
           ),
         );
         const row: LegacyStoredFileSource = {

@@ -180,7 +180,7 @@ test("durable drafts reuse their base and runtime updates reach both panels once
   );
   const keys = await writer.evaluate(async () => {
     const db = await new Promise((resolve) => {
-      const r = indexedDB.open("burbot-commits", 1);
+      const r = indexedDB.open("burbot-commits");
       r.onsuccess = () => resolve(r.result);
     });
     const keys = await new Promise((resolve) => {
@@ -190,11 +190,11 @@ test("durable drafts reuse their base and runtime updates reach both panels once
     db.close();
     return keys;
   });
-  assert.deepEqual(keys.sort(), ["active", "active-base", 'base:["d",8]']);
+  assert.deepEqual(keys.sort(), ["active", "active-base", "active-version", 'base:["d",8]']);
   // Compatibility with a draft saved by an earlier extension version.
   await writer.evaluate(async () => {
     const db = await new Promise((resolve) => {
-      const r = indexedDB.open("burbot-commits", 1);
+      const r = indexedDB.open("burbot-commits");
       r.onsuccess = () => resolve(r.result);
     });
     await new Promise((resolve) => {
@@ -253,19 +253,19 @@ test("durable drafts reuse their base and runtime updates reach both panels once
     const gets = [];
     const get = IDBObjectStore.prototype.get;
     IDBObjectStore.prototype.get = function(key) {
-      if (this.name === "sessions") gets.push(key);
+      if (this.name === "import-review") gets.push(key);
       return get.call(this, key);
     };
     const first = await WorkspaceTest.readImportReviewCount();
     const second = await WorkspaceTest.readImportReviewCount();
     const reads = gets.splice(0);
     const db = await new Promise(resolve => {
-      const r = indexedDB.open("burbot-import-review", 1);
+      const r = indexedDB.open("burbot-commits");
       r.onsuccess = () => resolve(r.result);
     });
     await new Promise(resolve => {
-      const tx = db.transaction("sessions", "readwrite");
-      tx.objectStore("sessions").delete("pending-count");
+      const tx = db.transaction("import-review", "readwrite");
+      tx.objectStore("import-review").delete("pending-count");
       tx.oncomplete = resolve;
     });
     db.close();

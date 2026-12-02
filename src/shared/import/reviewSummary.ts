@@ -5,18 +5,11 @@ import {
   openDatabase,
   requestResult,
   transactionDone,
+  importReviewPendingCount,
+  SUMMARY_KEY,
 } from "./reviewDatabase";
 
-export const SUMMARY_KEY = "pending-count";
-export function importReviewPendingCount(
-  session: ImportReviewSession | undefined,
-): number {
-  return (
-    session?.objectOrder.filter(
-      (id) => (session.statusByObjectId[id] ?? "PENDING") === "PENDING",
-    ).length ?? 0
-  );
-}
+export { importReviewPendingCount, SUMMARY_KEY } from "./reviewDatabase";
 
 /** Read a small counter. Older sessions are upgraded once, without parsing them. */
 export async function readImportReviewCount(): Promise<number> {

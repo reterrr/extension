@@ -1,99 +1,68 @@
 import { normalizeDraftWorkingRevision } from "./normalize";
 import type { DraftCommit } from "../types/commit";
+import {
+  abortTransaction,
+  DRAFT_STORE,
+  openDraftDatabase,
+  requestResult,
+  transactionDone,
+} from "../storage/draftDatabase";
 
-const DB_NAME = "burbot-commits";
-const DB_VERSION = 1;
-const STORE = "drafts";
 const ACTIVE_KEY = "active";
 const BASE_POINTER_KEY = "active-base";
+export const DRAFT_STAMP_KEY = "active-version";
 type StoredDraft = Omit<DraftCommit, "baseState"> & { baseKey: string };
+const readVersions = new WeakMap<DraftCommit, string | undefined>();
 
-function requestResult<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("IndexedDB request failed."));
-  });
+export async function readDraftRecord(
+  store: IDBObjectStore,
+): Promise<DraftCommit | null> {
+  const value = await requestResult<DraftCommit | StoredDraft | undefined>(
+    store.get(ACTIVE_KEY),
+  );
+  if (!value) return null;
+  if ("baseState" in value) return value;
+  const { baseKey, ...rest } = value;
+  const baseState = await requestResult<
+    StoredDraft["workingState"] | undefined
+  >(store.get(baseKey));
+  if (!baseState) throw new Error("Draft base snapshot is missing.");
+  return { ...rest, baseState };
 }
 
-function transactionDone(transaction: IDBTransaction): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error ?? new Error("IndexedDB transaction aborted."));
-    transaction.onerror = () => reject(transaction.error ?? new Error("IndexedDB transaction failed."));
-  });
-}
-
-async function openDatabase(): Promise<IDBDatabase> {
-  const request = indexedDB.open(DB_NAME, DB_VERSION);
-  request.onupgradeneeded = () => {
-    const database = request.result;
-    if (!database.objectStoreNames.contains(STORE)) {
-      database.createObjectStore(STORE);
-    }
-  };
-  return requestResult(request);
+export async function normalizeReadDraft(
+  draft: DraftCommit,
+  stamp: string | undefined,
+) {
+  // A pre-migration draft still uses its actual committed revision.
+  if (
+    [draft.baseState, draft.workingState].some((state) =>
+      state.geographies?.some((row) => Object.hasOwn(row, "value")),
+    )
+  ) {
+    const { convertStoredGeographies } =
+      await import("../domain/geographyCatalog.js");
+    draft.baseState = convertStoredGeographies(draft.baseState);
+    draft.workingState = convertStoredGeographies(draft.workingState);
+  }
+  readVersions.set(draft, stamp);
+  return normalizeDraftWorkingRevision(draft);
 }
 
 export async function readActiveDraft(): Promise<DraftCommit | null> {
-  const database = await openDatabase();
+  const database = await openDraftDatabase();
   try {
-    const transaction = database.transaction(STORE, "readonly");
-    const done = transactionDone(transaction);
-    const store = transaction.objectStore(STORE);
-    const value = await requestResult(store.get(ACTIVE_KEY)) as DraftCommit | StoredDraft | undefined;
-    let draft: DraftCommit | null = null;
-    if (value) {
-      // Old records are upgraded on the next write, without a destructive DB
-      // version migration. Read both records in one consistent transaction.
-      const baseState = "baseState" in value ? value.baseState : await requestResult(store.get(value.baseKey));
-      if (!baseState) throw new Error("Draft base snapshot is missing.");
-      const { baseKey: _baseKey, ...rest } = value as StoredDraft;
-      draft = { ...rest, baseState };
-    }
-    await done;
-    if (!draft) return null;
-    // Convert display and export data while keeping the original committed
-    // revision. A pre-migration draft still fails the commit revision check.
-    if ([draft.baseState, draft.workingState].some((state) =>
-      state.geographies?.some((row) => Object.hasOwn(row, "value")),
-    )) {
-      const { convertStoredGeographies } = await import("../domain/geographyCatalog.js");
-      draft.baseState = convertStoredGeographies(draft.baseState);
-      draft.workingState = convertStoredGeographies(draft.workingState);
-    }
-    return normalizeDraftWorkingRevision(draft);
-  } finally {
-    database.close();
-  }
-}
-
-export async function writeActiveDraft(draft: DraftCommit): Promise<void> {
-  normalizeDraftWorkingRevision(draft);
-  const database = await openDatabase();
-  try {
-    const transaction = database.transaction(STORE, "readwrite");
+    const transaction = database.transaction(DRAFT_STORE);
     const done = transactionDone(transaction);
     try {
-      const store = transaction.objectStore(STORE);
-      const baseKey = `base:${JSON.stringify([draft.id, draft.baseRevision])}`;
-      const [previous, existingBase] = await Promise.all([
-        requestResult(store.get(BASE_POINTER_KEY)) as Promise<string | undefined>,
-        requestResult(store.getKey(baseKey)),
+      const store = transaction.objectStore(DRAFT_STORE);
+      const [draft, stamp] = await Promise.all([
+        readDraftRecord(store),
+        requestResult<string | undefined>(store.get(DRAFT_STAMP_KEY)),
       ]);
-      // Base data is immutable for a given draft/committed revision. Write it
-      // once, instead of serializing it again for every approval or checkbox.
-      if (existingBase === undefined) store.put(draft.baseState, baseKey);
-      const { baseState: _baseState, ...working } = draft;
-      store.put({ ...working, baseKey } satisfies StoredDraft, ACTIVE_KEY);
-      // A tiny pointer avoids reading/cloning the previous working state just
-      // to discover which old base record can be removed.
-      if (previous !== baseKey) {
-        store.put(baseKey, BASE_POINTER_KEY);
-        if (previous) store.delete(previous);
-      }
       await done;
+      return draft ? normalizeReadDraft(draft, stamp) : null;
     } catch (error) {
-      try { transaction.abort(); } catch { /* already aborted/completed */ }
       await done.catch(() => undefined);
       throw error;
     }
@@ -102,16 +71,67 @@ export async function writeActiveDraft(draft: DraftCommit): Promise<void> {
   }
 }
 
-export async function clearActiveDraft(): Promise<void> {
-  const database = await openDatabase();
+export async function writeDraftRecord(
+  store: IDBObjectStore,
+  draft: DraftCommit,
+): Promise<string> {
+  const baseKey = `base:${JSON.stringify([draft.id, draft.baseRevision])}`;
+  const [previous, existingBase] = await Promise.all([
+    requestResult<string | undefined>(store.get(BASE_POINTER_KEY)),
+    requestResult(store.getKey(baseKey)),
+  ]);
+  if (existingBase === undefined) store.put(draft.baseState, baseKey);
+  const { baseState: _baseState, ...working } = draft;
+  store.put({ ...working, baseKey } satisfies StoredDraft, ACTIVE_KEY);
+  if (previous !== baseKey) {
+    store.put(baseKey, BASE_POINTER_KEY);
+    if (previous) store.delete(previous);
+  }
+  const stamp = crypto.randomUUID();
+  store.put(stamp, DRAFT_STAMP_KEY);
+  return stamp;
+}
+
+export async function writeActiveDraft(draft: DraftCommit): Promise<void> {
+  normalizeDraftWorkingRevision(draft);
+  const database = await openDraftDatabase();
   try {
-    const transaction = database.transaction(STORE, "readwrite");
+    const transaction = database.transaction(DRAFT_STORE, "readwrite");
     const done = transactionDone(transaction);
-    const store = transaction.objectStore(STORE);
-    const previous = await requestResult(store.get(BASE_POINTER_KEY)) as string | undefined;
+    try {
+      const store = transaction.objectStore(DRAFT_STORE);
+      if (readVersions.has(draft)) {
+        const current = await requestResult<string | undefined>(
+          store.get(DRAFT_STAMP_KEY),
+        );
+        if (current !== readVersions.get(draft))
+          throw new Error("View zmienił się w innym panelu. Spróbuj ponownie.");
+      }
+      const stamp = await writeDraftRecord(store, draft);
+      await done;
+      readVersions.set(draft, stamp);
+    } catch (error) {
+      await abortTransaction(transaction, done);
+      throw error;
+    }
+  } finally {
+    database.close();
+  }
+}
+
+export async function clearActiveDraft(): Promise<void> {
+  const database = await openDraftDatabase();
+  try {
+    const transaction = database.transaction(DRAFT_STORE, "readwrite");
+    const done = transactionDone(transaction);
+    const store = transaction.objectStore(DRAFT_STORE);
+    const previous = await requestResult<string | undefined>(
+      store.get(BASE_POINTER_KEY),
+    );
     if (previous) store.delete(previous);
     store.delete(BASE_POINTER_KEY);
     store.delete(ACTIVE_KEY);
+    store.put(crypto.randomUUID(), DRAFT_STAMP_KEY);
     await done;
   } finally {
     database.close();
