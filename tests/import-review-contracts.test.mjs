@@ -165,7 +165,8 @@ test("AI import keeps informational physical files distinct from no-template doc
     intended_use: "Opis zasad programu",
     client_requirement: "Informacyjny",
     signature_requirement: "Nie jest wymagany",
-    // Legacy AI mixes these into files with source; they must be ignored.
+    // Delivery fields belong to the no-template workflow. The official source
+    // also applies to physical operator templates.
     condition: "Dla wszystkich uczestników",
     delivery_stage: "ZŁOŻENIE WNIOSKU",
     responsibility: "CLIENT",
@@ -210,7 +211,7 @@ test("AI import keeps informational physical files distinct from no-template doc
   assert.equal(template.responsibility, undefined);
   assert.equal(template.required_evidence, undefined);
   assert.equal(template.condition, undefined);
-  assert.equal(template.source_url, undefined);
+  assert.equal(template.source_url, "https://example.test/project");
 
   assert.equal(without.fulfillment_mode, "WITHOUT_OPERATOR_TEMPLATE");
   assert.equal(without.original_file_source_id, undefined);
@@ -228,9 +229,10 @@ test("AI import keeps informational physical files distinct from no-template doc
   assert.ok(physical.source);
   assert.equal(physical.without_template, undefined);
   for (const field of ["condition", "delivery_stage", "responsibility",
-    "required_evidence", "source_url", "source_description"]) {
+    "required_evidence", "source_description"]) {
     assert.equal(Object.prototype.hasOwnProperty.call(physical.metadata, field), false, field);
   }
+  assert.equal(physical.metadata.source_url, "https://example.test/project");
   assert.equal(physical.metadata.has_fields, false);
   assert.equal(standalone.without_template, true);
   assert.equal(standalone.source, undefined);
@@ -729,39 +731,20 @@ test("dynamic documents support operator templates and no-template requirements"
   );
   assert.ok(portableProject);
 
-  assert.equal(portableProject.documents, undefined);
   assert.equal(portableProject.files.length, 2);
   assert.equal(portableProject.files[0].key, "FILE_RULES");
   assert.equal(portableProject.files[0].without_template, undefined);
-  assert.equal(
-    portableProject.files[0].metadata.client_requirement,
-    "Warunkowy",
-  );
-  assert.equal(
-    portableProject.files[0].metadata.condition,
-    "Gdy wnioskodawca korzysta z pomocy de minimis.",
-  );
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(
-      portableProject.files[0].metadata,
-      "required_evidence",
-    ),
-    false,
-  );
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(
-      portableProject.files[0].metadata,
-      "delivery_stage",
-    ),
-    false,
-  );
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(
-      portableProject.files[0].metadata,
-      "responsibility",
-    ),
-    false,
-  );
+  assert.equal(portableProject.files[0].attachment_only, true);
+  assert.equal(portableProject.documents.length, 1);
+  const [portableForm] = portableProject.documents;
+  assert.equal(portableForm.key, "DOC_FORM");
+  assert.equal(portableForm.original_file, "FILE_RULES");
+  assert.deepEqual(portableForm.source_files, ["FILE_RULES"]);
+  assert.equal(portableForm.data.requirement, "CONDITIONAL");
+  assert.equal(portableForm.data.condition, "Gdy wnioskodawca korzysta z pomocy de minimis.");
+  for (const field of ["required_evidence", "delivery_stage", "responsibility"]) {
+    assert.equal(Object.hasOwn(portableForm.data, field), false, field);
+  }
   assert.equal(portableProject.files[1].key, "DOC_BANK");
   assert.equal(portableProject.files[1].without_template, true);
   assert.equal(portableProject.files[1].source, undefined);
@@ -779,7 +762,7 @@ test("dynamic documents support operator templates and no-template requirements"
   const stagedDocs = staged.state.documentRequirements.filter(
     (entry) => entry.objectId === staged.stagedObjectId,
   );
-  const stagedForm = stagedDocs.find((entry) => entry.importKey === "FILE_RULES");
+  const stagedForm = stagedDocs.find((entry) => entry.importKey === "DOC_FORM");
   const stagedBank = stagedDocs.find((entry) => entry.importKey === "DOC_BANK");
   assert.ok(stagedForm);
   assert.ok(stagedBank);

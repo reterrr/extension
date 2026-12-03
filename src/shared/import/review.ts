@@ -8,6 +8,7 @@ import { geographyFields, geographyRoles, geographyTypes } from "../domain/geogr
 import { isSourceFileType } from "../types/source";
 import { importDocumentIntoState } from "./format";
 import { normalizePortableInput } from "./normalizePortableInput.js";
+import { groupPortableDocuments, portableDocumentData } from "../export/portableExport.js";
 import type {
   ImportReviewEditorOption,
   ImportReviewEditorType,
@@ -1073,37 +1074,9 @@ export function buildImportApprovalPlan(
     fileKeyById.set(file.id, uniqueFileKey(preferred));
   });
 
-  const linkedDocumentByFileId = new Map<
-    string,
-    (typeof selectedDocuments)[number]
-  >();
-  const unlinkedDocuments: typeof selectedDocuments = [];
-  for (const row of selectedDocuments) {
-    let linkedFile = row.original_file_source_id
-      ? selectedFiles.find((file) => file.id === row.original_file_source_id)
-      : undefined;
-    if (
-      !linkedFile &&
-      (row.fulfillment_mode === "OPERATOR_TEMPLATE" ||
-        row.requirement === "INFORMATIONAL")
-    ) {
-      const label = String(row.label ?? "")
-        .trim()
-        .toLocaleLowerCase("pl-PL");
-      linkedFile = selectedFiles.find(
-        (file) =>
-          (row.source_file_source_ids ?? []).includes(file.id) &&
-          String(file.display_name ?? file.name)
-            .trim()
-            .toLocaleLowerCase("pl-PL") === label,
-      );
-    }
-    if (linkedFile && !linkedDocumentByFileId.has(linkedFile.id)) {
-      linkedDocumentByFileId.set(linkedFile.id, row);
-    } else if (!linkedFile) {
-      unlinkedDocuments.push(row);
-    }
-  }
+  const { linkedDocuments, originals, legacyDocuments } = groupPortableDocuments(selectedDocuments, selectedFiles, true);
+  const sourceFiles = (row: LegacyStoredDocumentRequirement) => [...new Set((row.source_file_source_ids ?? [])
+    .map((id) => fileKeyById.get(id)).filter((key): key is string => key !== undefined))];
 
   const requirementLabel = (value: unknown): string | undefined =>
     value === "REQUIRED"
@@ -1129,6 +1102,8 @@ export function buildImportApprovalPlan(
     "client_requirement",
     "signature_requirement",
     "condition",
+    "source_url",
+    "source_description",
   ]);
   const requirementMetadata = (
     row: (typeof selectedDocuments)[number],
@@ -1140,12 +1115,13 @@ export function buildImportApprovalPlan(
         intended_use: row.purpose,
         client_requirement: requirementLabel(row.requirement),
         signature_requirement: signatureLabel(row.signature_requirement),
+        source_url: row.source_url,
+        source_description: row.source_description,
         ...((withoutTemplate || row.requirement === "CONDITIONAL") ? { condition: row.condition } : {}),
         ...(withoutTemplate ? {
           delivery_stage: row.delivery_stage,
           responsibility: row.responsibility,
           required_evidence: row.required_evidence,
-          source_url: row.source_url,
         } : {}),
       }).filter(([, value]) => value !== undefined && value !== null && value !== ""),
     );
@@ -1215,7 +1191,8 @@ export function buildImportApprovalPlan(
       ) ?? importedSources.find((entry) => entry.url === file.sourcePageUrl);
     if (pageSource) usedSourceIds.add(pageSource.id);
 
-    const linkedDocument = linkedDocumentByFileId.get(file.id);
+    const [row] = linkedDocuments.get(file.id) ?? [];
+    const linkedDocument = row && !legacyDocuments.has(row) ? row : undefined;
     const metadata = Object.fromEntries(
       [...physicalMetadataFields]
         .filter((field) => Object.prototype.hasOwnProperty.call(file, field))
@@ -1248,13 +1225,16 @@ export function buildImportApprovalPlan(
     return {
       key: fileKeyById.get(file.id),
       source: source.importKey,
+      ...(!linkedDocument && { attachment_only: true }),
       ...(pageSource ? { source_page: pageSource.importKey } : {}),
       ...(Object.keys(metadata).length ? { metadata } : {}),
+      ...(linkedDocument && { source_files: sourceFiles(linkedDocument) }),
       ...(evidence ? { evidence } : {}),
     };
   });
 
-  for (const row of unlinkedDocuments) {
+  for (const row of selectedDocuments) {
+    if (originals.has(row) || legacyDocuments.has(row)) continue;
     const key = uniqueFileKey(
       String(row.importKey ?? `DOC_${portableFiles.length + 1}`),
     );
@@ -1269,9 +1249,20 @@ export function buildImportApprovalPlan(
       key,
       without_template: true,
       metadata,
+      source_files: sourceFiles(row),
       ...(evidence ? { evidence } : {}),
     });
   }
+  const portableDocuments = [...legacyDocuments].map((row: LegacyStoredDocumentRequirement) => {
+    const original = fileKeyById.get(originals.get(row));
+    const data = portableDocumentData(row, original);
+    return {
+      key: row.importKey ?? row.document_type_key ?? row.id,
+      ...(row.document_type_key && { document_type_key: row.document_type_key }),
+      data, ...(original && { original_file: original }), source_files: sourceFiles(row),
+      evidence: portableTargetEvidence(session.previewState, object.id, { kind: "document", id: String(row.id) }, sourceById),
+    };
+  });
 
   const sources = [...usedSourceIds].map((sourceId) => {
     const source = sourceById.get(sourceId);
@@ -1458,6 +1449,7 @@ export function buildImportApprovalPlan(
             : {}),
           ...(portableOperators.length ? { operators: portableOperators } : {}),
           ...(portableFiles.length ? { files: portableFiles } : {}),
+          ...(portableDocuments.length ? { documents: portableDocuments } : {}),
           ...(portableGeography.length
             ? { geography: portableGeography }
             : {}),

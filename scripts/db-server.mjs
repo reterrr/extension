@@ -1,7 +1,7 @@
 import "dotenv/config";
 
 import Database from "better-sqlite3";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import {
   existsSync,
@@ -11,6 +11,7 @@ import {
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBackendSyncStore, LocalSyncError } from "./db/backend-sync.mjs";
+import { createMapperApi } from "./db/mapper-api.mjs";
 import { writeSelectorTrees } from "./db/selectors.mjs";
 import { syncGeographies, validateGeographies } from "./db/geography.mjs";
 import {
@@ -22,6 +23,7 @@ import { migrateLegacySelectors } from "../src/shared/selectors/migration.js";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const HOST = process.env.BURBOT_DB_HOST || "127.0.0.1";
 const PORT = Number(process.env.BURBOT_DB_PORT || "8765");
+const ORIGIN = `http://${HOST.includes(":") ? `[${HOST}]` : HOST}:${PORT}`;
 const DATABASE_PATH = resolve(
   ROOT,
   process.env.BURBOT_DB_PATH || "./data/burbot.sqlite",
@@ -84,6 +86,7 @@ ensureColumn("projects", "refund_percent_max", "REAL");
 ensureColumn("recruitments", "refund_percent_min", "REAL");
 ensureColumn("recruitments", "refund_percent_max", "REAL");
 ensureColumn("workspace_objects", "last_checked_at", "TEXT");
+ensureColumn("local_file_blobs", "sha256", "TEXT");
 ensureColumn("projects", "project_url", "TEXT");
 ensureColumn("projects", "documents_url", "TEXT");
 ensureColumn("projects", "documents_link_direct", "INTEGER");
@@ -851,20 +854,23 @@ function safeLocalFileName(value) {
 }
 
 function localFileUrl(fileId, name) {
-  return `http://${HOST}:${PORT}/files/${fileId}/${encodeURIComponent(name)}`;
+  return `${ORIGIN}/files/${fileId}/${encodeURIComponent(name)}`;
 }
+
+const mapperApi = createMapperApi({ databasePath: DATABASE_PATH, host: HOST, origin: ORIGIN,
+  token: process.env.BURBOT_MAPPER_TOKEN, fileType: localFileType });
 
 const server = createServer(async (req, res) => {
   try {
+    const requestUrl = new URL(req.url || "/", ORIGIN);
+    const pathname = requestUrl.pathname;
+    if (await mapperApi(req, res, pathname)) return;
     if (!setCors(req, res)) return;
     if (req.method === "OPTIONS") {
       res.writeHead(204);
       res.end();
       return;
     }
-
-    const requestUrl = new URL(req.url || "/", `http://${HOST}:${PORT}`);
-    const pathname = requestUrl.pathname;
 
     if (req.method === "POST" && pathname === "/files") {
       const name = safeLocalFileName(requestUrl.searchParams.get("name"));
@@ -878,9 +884,10 @@ const server = createServer(async (req, res) => {
 
       db.prepare(
         `INSERT INTO local_file_blobs(
-          file_id, name, mime_type, size_bytes, content, uploaded_at
-        ) VALUES (?, ?, ?, ?, ?, ?)`,
-      ).run(fileId, name, mimeType || null, content.length, content, uploadedAt);
+          file_id, name, mime_type, size_bytes, content, uploaded_at, sha256
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(fileId, name, mimeType || null, content.length, content, uploadedAt,
+        createHash("sha256").update(content).digest("hex"));
 
       sendJson(res, 201, {
         id: fileId,
@@ -997,7 +1004,7 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`Burbot DB service: http://${HOST}:${PORT}`);
+  console.log(`Burbot DB service: ${ORIGIN}`);
   console.log(`SQLite file: ${DATABASE_PATH}`);
 });
 
