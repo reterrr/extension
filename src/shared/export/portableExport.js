@@ -1,5 +1,6 @@
 import { finishPortableEvidence, portableProof, portableSnapshot } from "../import/provenance.js";
 import { geographyEvidenceField, geographyFields } from "../domain/geography.js";
+import { workspaceProof } from "./workspaceProof.js";
 const FILE_METADATA_FIELDS = [
   "display_name",
   "purpose",
@@ -53,6 +54,8 @@ function documentMetadata(row, withoutTemplate = false) {
     client_requirement: DOCUMENT_TO_FILE_REQUIREMENT[row.requirement],
     signature_requirement:
       DOCUMENT_TO_FILE_SIGNATURE[row.signature_requirement],
+    source_url: row.source_url,
+    source_description: row.source_description,
   };
   if (!withoutTemplate) {
     return compact({
@@ -68,30 +71,53 @@ function documentMetadata(row, withoutTemplate = false) {
     delivery_stage: row.delivery_stage,
     responsibility: row.responsibility,
     required_evidence: row.required_evidence,
-    source_url: row.source_url,
   });
 }
 
-function linkedPhysicalFile(row, files) {
+function linkedPhysicalFile(row, files, allowExcluded) {
   if (row.original_file_source_id) {
-    const original = files.find(
-      (file) => String(file.id) === String(row.original_file_source_id),
-    );
-    if (original) return original;
+    const original = files.get(String(row.original_file_source_id));
+    if (!original && !allowExcluded) throw new Error(`Brak pliku wzoru dla dokumentu ${row.importKey ?? row.id}.`);
+    return original;
   }
-  if (
-    row.fulfillment_mode !== "OPERATOR_TEMPLATE" &&
-    row.requirement !== "INFORMATIONAL"
-  ) return undefined;
-  const label = String(row.label ?? "").trim().toLocaleLowerCase("pl-PL");
-  if (!label) return undefined;
-  return files.find(
-    (file) =>
-      (row.source_file_source_ids ?? []).map(String).includes(String(file.id)) &&
-      String(file.display_name ?? file.name ?? "")
-        .trim()
-        .toLocaleLowerCase("pl-PL") === label,
-  );
+  // Historical informational attachment rows share the file's import key
+  // and have an explicit evidence link even when original_file was missing.
+  if (row.requirement === "INFORMATIONAL" && row.importKey) {
+    const candidates = (row.source_file_source_ids ?? []).map((id) => files.get(String(id)))
+      .filter((file) => file?.importKey === row.importKey);
+    if (candidates.length === 1) return candidates[0];
+  }
+  if (row.fulfillment_mode === "OPERATOR_TEMPLATE" && !allowExcluded) throw new Error(`Brak pliku wzoru dla dokumentu ${row.importKey ?? row.id}.`);
+  return undefined;
+}
+
+export function groupPortableDocuments(rows, files, allowExcluded = false) {
+  const filesById = new Map(files.map((file) => [String(file.id), file]));
+  const linkedDocuments = new Map();
+  const originals = new Map();
+  const legacyDocuments = new Set();
+  for (const row of rows) {
+    const linked = linkedPhysicalFile(row, filesById, allowExcluded);
+    if (linked) {
+      const id = String(linked.id);
+      originals.set(row, id);
+      const linkedRows = linkedDocuments.get(id) ?? [];
+      linkedRows.push(row);
+      linkedDocuments.set(id, linkedRows);
+    }
+    if (row.document_type_key || linked?.importKey && row.importKey && row.importKey !== linked.importKey) legacyDocuments.add(row);
+  }
+  // The compatibility representation keeps multiple distinct requirements
+  // for a shared physical template without duplicating that physical row.
+  for (const linkedRows of linkedDocuments.values())
+    if (linkedRows.length > 1) for (const row of linkedRows) legacyDocuments.add(row);
+  return { linkedDocuments, originals, legacyDocuments };
+}
+
+export function portableDocumentData(row, original) {
+  const { id, objectId, importKey, document_type_key, original_file_source_id, source_file_source_ids, ...fields } = row;
+  if (document_type_key && !original && fields.fulfillment_mode === "WITHOUT_OPERATOR_TEMPLATE") delete fields.fulfillment_mode;
+  return compact(fields);
 }
 
 function mergeEvidence(...parts) {
@@ -127,13 +153,14 @@ function keysFor(entries) {
 
 /**
  * The same portable v1 document is used by View export, workspace export and import.
- * @param {{state: import("../types/legacy-storage").LegacyStorageState, view?: {objectIds: string[]}, schema?: Record<string, any>, geographyCatalog?: unknown[], exportedAt?: string, exactSelection?: boolean}} options
+ * @param {{state: import("../types/legacy-storage").LegacyStorageState, view?: {objectIds: string[]}, schema?: Record<string, any>, geographyCatalog?: unknown[], exportedAt?: string, exactSelection?: boolean, includeWorkspaceProof?: boolean}} options
  */
 export function createPortableExport({
   state,
   view,
   schema = globalThis.BurbotSchema ?? {},
   exactSelection = false,
+  includeWorkspaceProof = false,
 }) {
   const objectsById = new Map(
     (state.objects ?? []).map((object) => [String(object.id), object]),
@@ -482,17 +509,7 @@ export function createPortableExport({
     const fileKeys = keysFor(files);
     const documentRows = scoped("documentRequirements", object);
     const documentKeys = keysFor(documentRows);
-    const linkedDocumentByFileId = new Map();
-    const unlinkedDocuments = [];
-
-    for (const row of documentRows) {
-      const linked = linkedPhysicalFile(row, files);
-      if (linked && !linkedDocumentByFileId.has(String(linked.id))) {
-        linkedDocumentByFileId.set(String(linked.id), row);
-      } else if (!linked) {
-        unlinkedDocuments.push(row);
-      }
-    }
+    const { linkedDocuments, originals, legacyDocuments } = groupPortableDocuments(documentRows, files);
 
     const unifiedFiles = [];
     const usedUnifiedKeys = new Set();
@@ -506,8 +523,24 @@ export function createPortableExport({
       return key;
     };
 
+    const unifiedFileKeys = new Map(files.map((file) => {
+      const id = String(file.id);
+      const [row] = linkedDocuments.get(id) ?? [];
+      return [id, uniqueUnifiedKey(file.importKey || (row && !legacyDocuments.has(row) && row.importKey) || fileKeys.get(id), id)];
+    }));
+    const sourceFileKeys = (row, original) => {
+      if (!Array.isArray(row.source_file_source_ids)) return {};
+      const keys = [...new Set(row.source_file_source_ids)].map((id) => {
+        const key = unifiedFileKeys.get(String(id));
+        if (!key) throw new Error(`Brak powiązanego źródła pliku ${id} dla dokumentu ${row.importKey ?? row.id}.`);
+        return key;
+      });
+      return keys.length === (original ? 1 : 0) && (!original || keys[0] === original) ? {} : { source_files: keys };
+    };
+
     for (const file of files) {
-      const linkedDocument = linkedDocumentByFileId.get(String(file.id));
+      const [document] = linkedDocuments.get(String(file.id)) ?? [];
+      const linkedDocument = document && !legacyDocuments.has(document) ? document : undefined;
       const physicalMetadata = compact(
         Object.fromEntries(
           FILE_METADATA_FIELDS.filter((field) =>
@@ -519,10 +552,7 @@ export function createPortableExport({
         ...physicalMetadata,
         ...(linkedDocument ? documentMetadata(linkedDocument) : {}),
       });
-      const key = uniqueUnifiedKey(
-        file.importKey || linkedDocument?.importKey || fileKeys.get(String(file.id)),
-        file.id,
-      );
+      const key = unifiedFileKeys.get(String(file.id));
       const fileEvidence = targetEvidence(
         object,
         "file_source",
@@ -536,6 +566,7 @@ export function createPortableExport({
       unifiedFiles.push({
         key,
         source: useUrl(file.url, file.fileType, file.sourceImportKey),
+        ...(!linkedDocument && Array.isArray(state.documentRequirements) && { attachment_only: true }),
         ...(file.sourcePageUrl
           ? {
               source_page: useUrl(
@@ -546,11 +577,13 @@ export function createPortableExport({
             }
           : {}),
         ...(Object.keys(metadata).length ? { metadata } : {}),
+        ...(linkedDocument && sourceFileKeys(linkedDocument, key)),
         ...mergeEvidence(fileEvidence, documentEvidence),
       });
     }
 
-    for (const row of unlinkedDocuments) {
+    for (const row of documentRows) {
+      if (originals.has(row) || legacyDocuments.has(row)) continue;
       const metadata = documentMetadata(row, true);
       const key = uniqueUnifiedKey(
         row.importKey || documentKeys.get(rowIdentity(row)),
@@ -560,11 +593,23 @@ export function createPortableExport({
         key,
         without_template: true,
         metadata,
+        ...sourceFileKeys(row),
         ...documentEvidenceForUnifiedFile(object, row, true),
       });
     }
 
     if (unifiedFiles.length) result.files = unifiedFiles;
+    if (legacyDocuments.size) result.documents = [...legacyDocuments].map((row) => {
+      const { id, document_type_key } = row;
+      const original = unifiedFileKeys.get(originals.get(row));
+      const data = portableDocumentData(row, original);
+      const links = sourceFileKeys(row);
+      return {
+        key: documentKeys.get(rowIdentity(row)), ...(document_type_key && { document_type_key }), data,
+        ...(original && { original_file: original }), ...links,
+        ...targetEvidence(object, "document", id ?? document_type_key, data),
+      };
+    });
     const geography = scoped("geographies", object).filter((row) => {
       if (!exactSelection || !["project", "recruitment"].includes(type)) {
         return true;
@@ -657,6 +702,7 @@ export function createPortableExport({
   return finishPortableEvidence({
     version: 1,
     offset_unit: "unicode_codepoint",
+    ...(includeWorkspaceProof && { workspace: workspaceProof(state) }),
     sources: [...sources.values()],
     objects,
   });

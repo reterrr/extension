@@ -304,7 +304,8 @@ CREATE TABLE IF NOT EXISTS local_file_blobs (
   mime_type TEXT,
   size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
   content BLOB NOT NULL,
-  uploaded_at TEXT NOT NULL
+  uploaded_at TEXT NOT NULL,
+  sha256 TEXT
 );
 
 CREATE TABLE IF NOT EXISTS file_sources (

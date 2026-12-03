@@ -458,6 +458,7 @@ export function ViewManagerPanel() {
       geographyCatalog: (globals().BurbotGeography?.catalog ?? []) as never[],
       exportedAt,
       exactSelection: true,
+      includeWorkspaceProof: true,
     });
     if (payload.objects.length !== selectedIds.length) {
       throw new Error("Liczba eksportowanych obiektów nie zgadza się z wyborem.");

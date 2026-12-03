@@ -274,7 +274,9 @@ Rules:
 - `without_template: true` — means the requirement exists but no operator-provided file/template exists. In that case `source` must be omitted.
 - `source_page` — optional page source for a physical file.
 - `name` — legacy input only; use `metadata.display_name` in new imports.
-- `metadata` — classification for the same document. The `condition` field applies to conditional documents regardless of whether an operator template exists; workflow fields `delivery_stage`, `responsibility` and `required_evidence` apply only to `without_template: true`.
+- `metadata` — classification for the same document. The `condition` field applies to conditional documents with or without a template. Workflow fields `delivery_stage`, `responsibility` and `required_evidence` apply to `without_template: true`.
+- `source_files` — optional list of object-local keys of physical files used as evidence. This applies to requirements with or without a template. The keys identify files within the same object, including rows later in `files`.
+- `attachment_only: true` — physical attachment without an implicit document requirement. A separate legacy requirement can still reference this file.
 - `evidence` — evidence for supplied metadata fields.
 
 Supported physical source types are `DOC`, `DOCX`, `PDF`, `XLSX`, `PNG`, `JPG`, `JPEG`, `ZIP`, `RAR`, `7Z`, `TAR`, `GZ`, `TGZ`.
@@ -301,11 +303,11 @@ An informational physical PDF such as a regulation is still a single `files[]` e
 
 ### Legacy `objects[].documents[]`
 
-Older portable v1 documents may contain a separate `documents[]` collection with `original_file`. It remains accepted for backward compatibility only. **New exports and AI-generated imports must not emit `documents[]`.**
+Older Portable v1 documents may contain a separate `documents[]` collection with `original_file`. Use `files[]` for new imports. The exporter retains the compatibility representation for legacy catalog entries and requirements with a distinct key from their physical file, including several requirements using the same template.
 
 When converting old data, merge the requirement fields into the matching `files[].metadata`. A legacy document without `original_file` becomes a single `files[]` row with `without_template: true`.
 
-Older document requirements may also contain `data.version_label` and `source_files`; these remain readable only for compatibility.
+Legacy document requirements may also contain `data.version_label` and `source_files`. The optional root `workspace` revision and fingerprint support scoped parent recovery during FundPilot mapping. [Mapper API](mapper-api.md)
 
 ## `objects[].services[]`
 

@@ -124,7 +124,11 @@ interface ImportFileAttachment {
   source?: string;
   /** True means this is a document requirement with no operator-provided file. */
   without_template?: boolean;
+  /** A physical attachment with no implicit document requirement of its own. */
+  attachment_only?: boolean;
   source_page?: string;
+  /** Object-local physical file keys used as source evidence for this requirement. */
+  source_files?: string[];
   /** Legacy-only. Canonical name is derived from the source URL filename. */
   name?: string;
   metadata?: ImportFileMetadata;
@@ -443,6 +447,13 @@ function parseDocument(input: unknown): BurbotImportV1 {
         const source = optionalString(entry.source, `${filePath}.source`);
         const key = optionalString(entry.key, `${filePath}.key`);
         const metadata = parseFileMetadata(entry.metadata, `${filePath}.metadata`);
+        if (entry.source_files !== undefined && !Array.isArray(entry.source_files)) {
+          throw new Error(`${filePath}.source_files must be an array.`);
+        }
+        if (entry.attachment_only !== undefined && typeof entry.attachment_only !== "boolean" ||
+            entry.attachment_only === true && (withoutTemplate || entry.source_files !== undefined)) {
+          throw new Error(`${filePath}.attachment_only requires a physical row without requirement links.`);
+        }
 
         if (withoutTemplate) {
           if (source !== undefined) {
@@ -468,7 +479,9 @@ function parseDocument(input: unknown): BurbotImportV1 {
           ...(key ? { key } : {}),
           ...(source ? { source } : {}),
           ...(withoutTemplate ? { without_template: true } : {}),
+          ...(entry.attachment_only === true ? { attachment_only: true } : {}),
           source_page: optionalString(entry.source_page, `${filePath}.source_page`),
+          source_files: entry.source_files?.map((value, i) => requiredString(value, `${filePath}.source_files[${i}]`)),
           name: optionalString(entry.name, `${filePath}.name`),
           metadata,
           evidence: parseEvidenceMap(entry, filePath),
@@ -1189,11 +1202,17 @@ export function importDocumentIntoState(
     }
 
     const fileIdByKey = new Map<string, string>();
+    const fileLinks: { row: LegacyStoredDocumentRequirement; keys: string[] }[] = [];
     const legacyDocumentFileKeys = new Set(
       (item.documents ?? [])
         .map((row) => row.original_file)
         .filter((key): key is string => typeof key === "string" && !!key),
     );
+    const sourceFileIds = (keys: string[], path: string) => [...new Set(keys.map((key) => {
+      const id = fileIdByKey.get(key);
+      if (!id) throw new Error(`${path}.source_files references unknown physical file ${key}.`);
+      return id;
+    }))];
 
     if (item.files?.length) {
       for (const [fileIndex, file] of item.files.entries()) {
@@ -1214,6 +1233,7 @@ export function importDocumentIntoState(
             importKey,
           );
           (state.documentRequirements ||= []).push(requirement);
+          if (file.source_files) fileLinks.push({ row: requirement, keys: file.source_files });
 
           validateTargetEvidenceFields(
             file.evidence,
@@ -1295,8 +1315,6 @@ export function importDocumentIntoState(
           "delivery_stage",
           "responsibility",
           "required_evidence",
-          "source_url",
-          "source_description",
           "delivery_method",
           "document_kind",
         ] as const) delete resolvedMetadata[field];
@@ -1311,6 +1329,8 @@ export function importDocumentIntoState(
               "client_requirement",
               "signature_requirement",
               "condition",
+              "source_url",
+              "source_description",
             ].includes(field) && (field === "url" || Object.hasOwn(resolvedMetadata, field)),
           ),
         );
@@ -1358,6 +1378,7 @@ export function importDocumentIntoState(
         // promoted twice.
         if (
           schema.configuration &&
+          !file.attachment_only &&
           !(file.key && legacyDocumentFileKeys.has(file.key))
         ) {
           const requirement = unifiedRequirementFromMetadata(
@@ -1368,8 +1389,12 @@ export function importDocumentIntoState(
             row,
           );
           (state.documentRequirements ||= []).push(requirement);
+          if (file.source_files) fileLinks.push({ row: requirement, keys: file.source_files });
         }
       }
+    }
+    for (const { row, keys } of fileLinks) {
+      row.source_file_source_ids = sourceFileIds(keys, `${item.key}.files.${row.importKey}`);
     }
 
 
@@ -1576,18 +1601,7 @@ export function importDocumentIntoState(
         }
         if (originalFileId) row.original_file_source_id = originalFileId;
 
-        const sourceFileIds = (importedDocument.source_files ?? []).map(
-          (fileKey) => {
-            const id = fileIdByKey.get(fileKey);
-            if (!id) {
-              throw new Error(
-                `${item.key}.documents.${importedDocument.key}.source_files references unknown file ${fileKey}.`,
-              );
-            }
-            return id;
-          },
-        );
-        row.source_file_source_ids = [...new Set(sourceFileIds)];
+        row.source_file_source_ids = sourceFileIds(importedDocument.source_files ?? [], `${item.key}.documents.${importedDocument.key}`);
 
         if (!legacyType) {
           if (

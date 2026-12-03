@@ -383,6 +383,7 @@ export const workspaceReady = (() => {
       schema: BurbotSchema,
       geographyCatalog: globalThis.BurbotGeography?.catalog || [],
       exportedAt,
+      includeWorkspaceProof: true,
     });
     downloadJsonFile(aiViewExportFilename(exportedAt), payload);
     notice("Wyeksportowano View dla AI: " + payload.objects.length + " obiektów.");
@@ -2657,7 +2658,7 @@ export const workspaceReady = (() => {
     const saved = await data("GET");
     downloadJsonFile(
       aiViewExportFilename(),
-      createAiViewExport({ state: saved, schema: BurbotSchema }),
+      createAiViewExport({ state: saved, schema: BurbotSchema, includeWorkspaceProof: true }),
     );
     $("more").open = false;
   });

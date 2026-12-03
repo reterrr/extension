@@ -549,6 +549,30 @@ test("legacy document requirements without row IDs retain separate keys, values 
   assert.deepEqual(counts(approve(document, state)), counts(state));
 });
 
+test("shared templates and separate evidence links survive exporter, importer and approval", () => {
+  const state = imported();
+  const project = state.objects.find((object) => object.type === "project");
+  const original = state.fileSources.find((row) => row.importKey === "FILE_APPLICATION");
+  const evidence = state.fileSources.find((row) => row.importKey === "FILE_REGULATIONS");
+  const primary = state.documentRequirements.find((row) => row.original_file_source_id === original.id);
+  const logical = state.documentRequirements.find((row) => row.fulfillment_mode === "WITHOUT_OPERATOR_TEMPLATE");
+  const extra = { ...primary, id: "second-requirement", importKey: "SECOND_REQUIREMENT", label: "Inny warunek",
+    requirement: "CONDITIONAL", condition: "Na wniosek operatora", source_file_source_ids: [evidence.id],
+    source_description: "Punkt 4 regulaminu" };
+  logical.source_file_source_ids = [evidence.id];
+  state.documentRequirements.push(extra);
+
+  const document = exported(state);
+  const object = byKey(document, project.importKey);
+  assert.equal(object.files.filter((row) => row.key === original.importKey).length, 1);
+  assert.equal(object.files.find((row) => row.key === original.importKey).attachment_only, true);
+  assert.deepEqual(object.files.find((row) => row.key === logical.importKey).source_files, [evidence.importKey]);
+  assert.deepEqual(object.documents.find((row) => row.key === extra.importKey).source_files, [evidence.importKey]);
+  assert.deepEqual(exported(imported(document)), document);
+  assert.deepEqual(exported(approve(document)), document);
+  assert.deepEqual(counts(approve(document, state)), counts(state));
+});
+
 test("source_url is a validated HTTP URL and survives review approval independently of evidence", () => {
   const document = {
     version: 1,

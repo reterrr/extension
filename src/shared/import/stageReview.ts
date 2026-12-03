@@ -568,6 +568,10 @@ function stageExistingObjectUpdate(
   const importedDocuments = (importedState.documentRequirements ?? []).filter(
     (row) => row.objectId === importedObject.id,
   );
+  const templateUses = new Map<string, number>();
+  for (const { original_file_source_id: id } of importedDocuments) {
+    if (id) templateUses.set(id, (templateUses.get(id) ?? 0) + 1);
+  }
   const replacedTemplates = new Set<string>();
   for (const importedRow of importedDocuments) {
     const mappedFileId = importedRow.original_file_source_id
@@ -583,7 +587,7 @@ function stageExistingObjectUpdate(
         (candidate.importKey === importedRow.importKey ||
           String(candidate.id) === importedRow.importKey),
     );
-    if (!row && mappedFileId) {
+    if (!row && mappedFileId && templateUses.get(importedRow.original_file_source_id!) === 1) {
       const byFile = (state.documentRequirements ?? []).filter((candidate) =>
         candidate.objectId === target.id && candidate.original_file_source_id === mappedFileId);
       if (byFile.length === 1) row = byFile[0];
@@ -656,8 +660,8 @@ function stageExistingObjectUpdate(
       delete row.delivery_stage;
       delete row.responsibility;
       delete row.required_evidence;
-      delete row.source_url;
-      delete row.source_description;
+      if (!Object.hasOwn(importedRow, "source_url")) delete row.source_url;
+      if (!Object.hasOwn(importedRow, "source_description")) delete row.source_description;
     } else {
       row.fulfillment_mode = "WITHOUT_OPERATOR_TEMPLATE";
     }
