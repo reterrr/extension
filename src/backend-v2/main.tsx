@@ -146,8 +146,7 @@ function App() {
     if (Object.values(invalidJson).some(Boolean)) { setError("Correct invalid JSON fields before saving."); return; }
     try {
       setError("");
-      const saved = { ...draft, updatedAt: new Date().toISOString() };
-      await store.saveDraft(saved);
+      const saved = await store.saveDraft(draft);
       setSelected(saved);
       setInvalidJson({});
       await loadLocal(store);
