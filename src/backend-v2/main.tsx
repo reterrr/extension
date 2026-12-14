@@ -249,6 +249,17 @@ function App() {
     setBusy(true); setError("");
     try {
       if (queue.length) throw new Error("Recover or review the pending v2 request first.");
+      if (Object.values(invalidJson).some(Boolean)) {
+        throw new Error("Correct invalid JSON before Commit.");
+      }
+      if (selected) {
+        const saved = drafts.find(d => draftKey(registry.workspaceUuid, d.identity) ===
+          draftKey(registry.workspaceUuid, selected.identity));
+        if (JSON.stringify(saved?.values ?? null) !== JSON.stringify(selected.values) ||
+            saved?.staged !== selected.staged) {
+          throw new Error("Save or discard the current editor changes before Commit.");
+        }
+      }
       const staged = drafts.filter(d => d.staged);
       const operationId = crypto.randomUUID();
       const request = prepareCommitV2(registry.workspaceUuid, registry, staged, operationId);
