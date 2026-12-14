@@ -213,7 +213,7 @@ function App() {
       }
       if (!confirm("Stage " + preview.drafts.length + " " + preview.format +
           " objects in v2 View? No backend write will occur until Commit.")) return;
-      for (const draft of preview.drafts) await store.saveDraft(draft);
+      await store.importDrafts(preview.drafts);
       await loadLocal(store);
       setStatus("Imported into local v2 View: " + preview.drafts.length + ". Review and Commit.");
     } catch(cause) { setError(message(cause)); }
