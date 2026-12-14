@@ -618,13 +618,35 @@ restart. **Export report** downloads each item's outcome and the pending evidenc
 count. The backend administrator sets Source registration permissions separately
 from business object permissions.
 
-SQLite upgrades to schema version 17 on service startup and keeps existing
+SQLite upgrades to schema version 18 on service startup and keeps existing
 operations, bindings and evidence. An interrupted lease can take up to 90 seconds
 to expire. Each automatic server write covers one business record so conflicts
 stay local to that record. The schema manifest is generated with
 `npm run --silent export:schema`.
 
 [Backend bootstrap and enrollment](https://github.com/reterrr/burbot/blob/main/docs/extension-sync.md)
+
+### Read-only migration audit
+
+Run the backend's [reconciliation CLI](https://github.com/reterrr/burbot/blob/main/docs/reconciliation.md)
+on a consistent standalone backup of the committed SQLite workspace. Keep
+Firefox closed if you need to isolate the audit from automatic sends. Avoid
+starting the SQLite service just to inspect a file, as startup can upgrade it.
+With the backend environment configured, run this from its checkout.
+
+```sh
+python -m extension_sync.reconcile --sqlite /path/to/backup.sqlite --output ./migration-audit
+```
+
+The audit uses PostgreSQL workspace bindings even when the SQLite cache is
+empty. Firefox still checks local dependency bindings before preparing a new
+request. A paused queue can keep growing after Commit. A zero attempt count
+cannot establish whether an operation was ever claimed. Check claim gates,
+predecessors, leases, Source grants and receipt results before any action.
+Keep the profile token private. Sync now, Retry failed and schema refresh all
+change state and are outside the audit.
+
+### Synchronization tests
 
 ```sh
 node --test tests/backend-sync-contracts.test.mjs
