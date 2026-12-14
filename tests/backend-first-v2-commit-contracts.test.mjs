@@ -98,6 +98,12 @@ test("v2 import previews business-only data and blocks lossy formats", () => {
     ...document, objects: [{ identity, values: { undocumented: "lost" } }],
   }, workspaceUuid, registry), /not available in server schema/);
   assert.throws(() => imported.previewV2Import({
+    ...document, sources: [{ url: "https://example.org" }],
+  }, workspaceUuid, registry), /unsupported top-level data/);
+  assert.throws(() => imported.previewV2Import({
+    ...document, objects: [{ identity, values: { name: "x" }, evidence: {} }],
+  }, workspaceUuid, registry), /unsupported metadata/);
+  assert.throws(() => imported.previewV2Import({
     version: 1, revision: 40, objects: [], rules: [],
   }, workspaceUuid, registry), /Old SQLite workspace backups/);
 });
