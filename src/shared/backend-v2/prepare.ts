@@ -45,8 +45,12 @@ function parseValue(
       }
       return proposed;
     case "enum": {
-      const normalized = field.aliases && Object.hasOwn(field.aliases, String(proposed))
+      let normalized = field.aliases && Object.hasOwn(field.aliases, String(proposed))
         ? field.aliases[String(proposed)] : proposed;
+      if (typeof normalized === "string" && definition.enum_values?.some(v => typeof v === "number")) {
+        const numeric = Number(normalized);
+        if (Number.isFinite(numeric)) normalized = numeric;
+      }
       if (!definition.enum_values?.includes(normalized as string | number)) {
         throw new Error(field.localKey + ": unsupported enum value.");
       }
@@ -60,9 +64,19 @@ function parseValue(
     case "biginteger":
       if (typeof proposed !== "number" && typeof proposed !== "string") throw new Error(field.localKey + ": expected integer.");
       if (!/^-?\d+$/.test(String(proposed))) throw new Error(field.localKey + ": invalid integer.");
-      return definition.type === "biginteger" ? String(proposed) : Number(proposed);
+      if (definition.type === "biginteger") return String(proposed);
+      if (!Number.isSafeInteger(Number(proposed))) throw new Error(field.localKey + ": integer exceeds safe precision.");
+      return Number(proposed);
     case "boolean":
       if (typeof proposed !== "boolean") throw new Error(field.localKey + ": expected boolean.");
+      return proposed;
+    case "string":
+    case "text":
+    case "date":
+    case "datetime":
+    case "time":
+    case "url":
+      if (typeof proposed !== "string") throw new Error(field.localKey + ": expected text.");
       return proposed;
     default:
       return proposed;
