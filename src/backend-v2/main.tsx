@@ -204,6 +204,9 @@ function App() {
     if (!file || !registry || !store) return;
     setBusy(true); setError("");
     try {
+      if (file.size > 8 * 1024 * 1024) {
+        throw new Error("v2 imports are limited to 8 MiB per reviewed batch.");
+      }
       const preview = previewV2Import(JSON.parse(await file.text()), registry.workspaceUuid, registry);
       if (drafts.some(old => preview.drafts.some(d =>
         draftKey(registry.workspaceUuid, old.identity) ===
