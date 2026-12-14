@@ -33,9 +33,28 @@ export function previewV2Import(input: unknown, workspaceUuid: string, registry:
   let format: string;
   if (input.format === "burbot-backend-v2" && input.version === 1 && Array.isArray(input.objects)) {
     format = input.format;
+    const allowedRoot = new Set(["format", "version", "objects"]);
+    for (const key of Object.keys(input)) {
+      if (!allowedRoot.has(key)) throw new Error("v2 import contains unsupported top-level data: " + key);
+    }
     entries = input.objects.map((raw: unknown, index: number) => {
       if (!isObject(raw) || !isObject(raw.identity) || !isObject(raw.values)) {
         throw new Error("Invalid v2 import entry " + index);
+      }
+      for (const key of Object.keys(raw)) {
+        if (!["identity", "values"].includes(key)) {
+          throw new Error("v2 import entry contains unsupported metadata: " + key);
+        }
+      }
+      for (const key of Object.keys(raw.identity)) {
+        if (!["localObjectId", "localType", "target"].includes(key)) {
+          throw new Error("Unexpected v2 identity property: " + key);
+        }
+      }
+      if (isObject(raw.identity.target)) {
+        for (const key of Object.keys(raw.identity.target)) {
+          if (!["kind", "id"].includes(key)) throw new Error("Unsupported nested identity metadata: " + key);
+        }
       }
       const identity = raw.identity as Identity;
       if (typeof identity.localObjectId !== "string" ||
