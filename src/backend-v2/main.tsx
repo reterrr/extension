@@ -35,8 +35,14 @@ function FieldEditor(props: {
   field: FieldDefinition;
   value: unknown;
   update: (value: unknown) => void;
+  reportInvalid: (invalid: boolean) => void;
 }) {
-  const { field, value, update } = props;
+  const { field, value, update, reportInvalid } = props;
+  const [jsonText, setJsonText] = useState(value === undefined ? "" : JSON.stringify(value));
+  useEffect(() => {
+    setJsonText(value === undefined ? "" : JSON.stringify(value));
+    reportInvalid(false);
+  }, [value, field.persistentKey]);
   const type = field.definition.type;
   const label = field.label || field.persistentKey;
   if (type === "enum") {
@@ -57,10 +63,17 @@ function FieldEditor(props: {
   }
   if (type === "list" || type === "json") {
     return <label className="v2-field">{label} <small>{field.persistentKey} / JSON</small>
-      <textarea rows={3} value={value === undefined ? "" : JSON.stringify(value)}
+      <textarea rows={3} value={jsonText}
         onChange={event => {
-          try { update(event.target.value ? JSON.parse(event.target.value) : null); }
-          catch { /* Leave the last valid value; invalid JSON is not sent. */ }
+          const raw = event.target.value;
+          setJsonText(raw);
+          try {
+            const parsed = raw ? JSON.parse(raw) : null;
+            reportInvalid(false);
+            update(parsed);
+          } catch {
+            reportInvalid(true); // Block save rather than silently dropping invalid JSON.
+          }
         }} />
     </label>;
   }
@@ -86,6 +99,7 @@ function App() {
   const [status, setStatus] = useState<string>("");
   const [error, setError] = useState<string>("");
   const [busy, setBusy] = useState(false);
+  const [invalidJson, setInvalidJson] = useState<Record<string, boolean>>({});
 
   async function loadLocal(storage: V2WorkspaceStore) {
     const [nextDrafts, nextQueue] = await Promise.all([storage.drafts(), storage.pending()]);
@@ -129,11 +143,13 @@ function App() {
 
   async function save(draft: V2Draft) {
     if (!store) return;
+    if (Object.values(invalidJson).some(Boolean)) { setError("Correct invalid JSON fields before saving."); return; }
     try {
       setError("");
       const saved = { ...draft, updatedAt: new Date().toISOString() };
       await store.saveDraft(saved);
       setSelected(saved);
+      setInvalidJson({});
       await loadLocal(store);
       setStatus("Saved in local v2 View. No server write yet.");
     } catch (cause) { setError(message(cause)); }
@@ -155,6 +171,7 @@ function App() {
   }
 
   async function openServerObject(object: ResolvedBusinessObject) {
+    setInvalidJson({});
     if (!repo || !registry || !store) return;
     try {
       const current = await repo.getObject(object.businessObjectId!);
@@ -166,6 +183,7 @@ function App() {
   }
 
   function newRoot(type: string) {
+    setInvalidJson({});
     if (!registry) return;
     setSelected(createDraft(registry.workspaceUuid, registry.revisionId, {
       localObjectId: crypto.randomUUID(), localType: type,
@@ -173,6 +191,7 @@ function App() {
   }
 
   function newChild() {
+    setInvalidJson({});
     if (!registry || !selected) return;
     const root = selected.identity;
     if (root.target) { setError("Select the parent root object first."); return; }
@@ -322,11 +341,14 @@ function App() {
             field={field} value={selected.values[field.persistentKey]}
             update={value => setSelected(prev => prev ? {
               ...prev, values: { ...prev.values, [field.persistentKey]: value },
-            } : null)} />)}
+            } : null)}
+            reportInvalid={invalid => setInvalidJson(previous => ({
+              ...previous, [field.persistentKey]: invalid,
+            }))} />)}
         </div>
         <div className="ui-actions">
-          <button disabled={busy} onClick={() => void save({ ...selected, staged: true })}>Save to View + Stage</button>
-          <button disabled={busy} onClick={() => void save({ ...selected, staged: false })}>Save for later</button>
+          <button disabled={busy || Object.values(invalidJson).some(Boolean)} onClick={() => void save({ ...selected, staged: true })}>Save to View + Stage</button>
+          <button disabled={busy || Object.values(invalidJson).some(Boolean)} onClick={() => void save({ ...selected, staged: false })}>Save for later</button>
         </div>
       </section>}
       {queue.length > 0 && <section className="ui-card">
