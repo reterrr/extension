@@ -30,10 +30,44 @@ export interface ObjectPage {
   nextCursor: ServerId | null;
 }
 
+
+export interface V2FieldPatch {
+  persistentKey: string;
+  fieldVersionId: ServerId;
+  expectedValueId: ServerId | null;
+  expectedCollectionRevision?: number;
+  value: unknown;
+}
+export interface V2ObjectChange {
+  identity: import("../backend-sync/types").Identity;
+  create: boolean;
+  fields: V2FieldPatch[];
+}
+export interface V2CommitRequest {
+  workspaceUuid: string;
+  operationId: string;
+  schemaRevisionId: ServerId;
+  changes: V2ObjectChange[];
+}
+export interface V2CommitReceipt {
+  status: "SYNCED";
+  operationId: string;
+  schemaRevisionId: ServerId;
+  objects: ResolvedBusinessObject[];
+  created: ServerId[];
+}
+export class BackendCommitError extends Error {
+  constructor(public readonly status: number, public readonly code: string) {
+    super(code);
+    this.name = "BackendCommitError";
+  }
+}
+
 export interface BackendRepository {
   getSchema(signal?: AbortSignal): Promise<Registry>;
   listObjects(query?: ObjectQuery): Promise<ObjectPage>;
   getObject(objectId: ServerId, signal?: AbortSignal): Promise<ResolvedBusinessObject>;
+  commitV2(request: V2CommitRequest, signal?: AbortSignal): Promise<V2CommitReceipt>;
 }
 
 /** Does not use legacy /backend-sync/continuous, SQLite state or its outbox. */
@@ -97,6 +131,39 @@ export class HttpBackendRepository implements BackendRepository {
     this.checkWorkspace(page);
     return page;
   }
+
+
+  async commitV2(request: V2CommitRequest, signal?: AbortSignal): Promise<V2CommitReceipt> {
+    if (request.workspaceUuid !== this.workspaceUuid) {
+      throw new Error("Cannot commit to a different v2 workspace.");
+    }
+    const response = await this.http(this.origin + "/api/v1/extension-sync/v2/commits", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + this.connection.token,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(request),
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      signal,
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      const code = typeof body?.detail?.code === "string"
+        ? body.detail.code : "HTTP_" + response.status;
+      throw new BackendCommitError(response.status, code);
+    }
+    const result = await response.json() as V2CommitReceipt;
+    if (result.operationId !== request.operationId ||
+        result.schemaRevisionId !== request.schemaRevisionId ||
+        result.status !== "SYNCED") {
+      throw new Error("Unexpected v2 commit receipt; retain request for recovery.");
+    }
+    return result;
+  }
+
 
   async getObject(objectId: ServerId, signal?: AbortSignal): Promise<ResolvedBusinessObject> {
     if (!/^[1-9][0-9]*$/.test(objectId)) throw new Error("Invalid canonical object ID.");

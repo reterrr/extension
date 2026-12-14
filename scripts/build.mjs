@@ -54,6 +54,7 @@ const configs = [
       sidepanel: "src/sidepanel/main.tsx",
       popup: "src/popup/main.tsx",
       options: "src/options/main.tsx",
+      "backend-v2": "src/backend-v2/main.tsx",
     },
   },
   {
@@ -92,6 +93,7 @@ async function writeStaticFiles() {
     sidepanel: ["Burbot workspace", "sidepanel.css"],
     popup: ["Burbot", "ui.css"],
     options: ["Burbot options", "ui.css"],
+    "backend-v2": ["Burbot backend-first v2 workspace", "ui.css"],
     "pdf-reader": ["Burbot PDF Reader", "pdf-reader.css"],
   };
 

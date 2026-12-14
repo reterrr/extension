@@ -91,3 +91,119 @@ await browser.storage.local.remove("burbotBackendFirstV2");
 The future v2 write workflow must implement server-first commits, optimistic
 revision conflicts, stable operation UUIDs and a separate durable outbox. It
 must not reuse the old SQLite-authoritative state as a second write master.
+
+
+## Phase 2 — use the separate server-first View / Import / Commit page
+
+The extension now builds \`backend-v2.html\`, linked from **Options →
+Backend-first v2 workspace**. The old sidepanel stays SQLite-authoritative and
+is never silently redirected. The new page talks directly to authenticated
+backend APIs and requires the backend+PostgreSQL to be reachable.
+
+On a **new Firefox profile and empty v2 workspace**:
+
+1. Back up the legacy extension SQLite, PostgreSQL and MinIO independently.
+   Never assume a Git tag contains database content.
+2. Review and apply the backend model revision in the backend repository, then
+   provision a fresh workspace using \`--create --commit\`. Use the freshly
+   issued token and origin in the new Firefox profile's Backend synchronization
+   Options. Do not copy the legacy browser storage or SQLite files.
+3. Enable the v2 feature flag in this new Firefox profile's extension
+   debugging console:
+   \`\`\`js
+   await browser.storage.local.set({
+     burbotBackendFirstV2: {
+       enabled: true,
+       workspaceUuid: "NEW_WORKSPACE_UUID"
+     }
+   });
+   \`\`\`
+4. Open **Options → Open backend-first v2 workspace** and refresh. Confirm
+   the UUID and current schema revision shown in the header.
+
+The new UI supports:
+- Workspace-scoped server object lists and inspection.
+- Root Operator, Project and Recruitment View drafts.
+- Schema-driven editing of existing bound objects; exact field heads are
+  pinned when an object is opened.
+- New nested entities linked to a selected root; owners are assigned by the
+  backend. Root identity IDs are stable UUIDs generated locally.
+- Review/stage/un-stage drafts; explicit confirmation before PostgreSQL writes.
+- Import JSON into View; no canonical changes until deliberate Commit.
+- A separate IndexedDB \`burbot-backend-first-v2\` for View and frozen operation
+  requests, entirely separate from the legacy SQLite Continuous Sync queue.
+- Manual retry of the **exact same** UUID/payload after network interruption,
+  with receipt deduplication. No automatic replay of conflicting operations.
+
+### Business-only JSON import
+
+\`\`\`json
+{
+  "format": "burbot-backend-v2",
+  "version": 1,
+  "objects": [
+    {
+      "identity": { "localObjectId": "OP_2027_EXAMPLE", "localType": "operator" },
+      "values": { "name": "Nowy operator" }
+    },
+    {
+      "identity": { "localObjectId": "PR_2027_EXAMPLE", "localType": "project" },
+      "values": {
+        "name": "Nowy projekt",
+        "status": "PLANOWANY"
+      }
+    },
+    {
+      "identity": {
+        "localObjectId": "PR_2027_EXAMPLE",
+        "localType": "project",
+        "target": { "kind": "geography", "id": "GEO_2027_EXAMPLE" }
+      },
+      "values": {
+        "type": "WOJEWODZTWO",
+        "role": "OBEJMUJE",
+        "name": "Podkarpackie",
+        "terytCode": "18"
+      }
+    }
+  ]
+}
+\`\`\`
+
+All fields must exist in the active backend registry. Existing references may
+use a canonical object ID string; references to new objects in the same import
+may use exact local identities. No guessed or name-based matching.
+
+Some legacy **portable** import files containing only business values can also
+be previewed using the existing parser. The parser rejects SQLite full
+workspace backups and any import with Sources, file attachments, evidence,
+selectors or other values that cannot be represented losslessly yet. It does
+not silently drop provenance. This is intentionally not full AI-import parity.
+
+Only 1–200 new objects per import/Commit are supported; large batches should
+be divided into reviewed portions.
+
+### Recovery
+
+A v2 request is saved in IndexedDB *before* POST. On an uncertain network
+failure or timeout, reload the page and use **Retry exact request**; do not
+generate a new operation UUID.
+
+On HTTP 409, the operation is preserved as \`CONFLICT\` and automatic retry is
+disabled. Investigate canonical server heads, explicitly discard the failed
+request after review, discard/reopen stale drafts if needed, and prepare a
+new reviewed Commit. No implicit last-write-wins policy exists.
+
+Test locally:
+
+\`\`\`bash
+npm ci
+npm run typecheck
+node --test tests/backend-first-v2-contracts.test.mjs \
+  tests/backend-first-v2-commit-contracts.test.mjs
+npm run build
+\`\`\`
+
+Do not use the legacy sidepanel's Commit for new v2 records. Full
+SourceSnapshot/SelectorTree/capture propagation and replacement of the
+legacy sidebar are follow-up milestones, not hidden side effects here.
