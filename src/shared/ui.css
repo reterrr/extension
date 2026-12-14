@@ -76,3 +76,25 @@ button.danger { border-color: #dfb7b7; color: #a02525; }
 .ui-sync-preview th, .ui-sync-preview td { padding: 8px; text-align: left; border-block-end: 1px solid #dfe3ea; overflow-wrap: anywhere; }
 .ui-bulk-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 12px; }
 .ui-bulk-detail { display: block; color: #697386; margin-top: 4px; }
+
+
+/* Backend-first v2 workspace — intentionally isolated from legacy sidepanel. */
+.v2-page { max-width: 1240px; margin: 0 auto; }
+.v2-page .ui-card { margin-bottom: 20px; }
+.v2-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(280px,1fr)); gap: 12px; }
+.v2-field { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; min-width: 0; font-weight: 600; }
+.v2-field small { font-size: 0.75rem; font-weight: normal; opacity: 0.7; }
+.v2-field input, .v2-field select, .v2-field textarea, .v2-page select {
+  min-width: 0; max-width: 100%; padding: 8px; border: 1px solid var(--ui-border, #ccc);
+  border-radius: 6px; font: inherit; background: var(--ui-surface, white);
+  color: var(--ui-foreground, inherit);
+}
+.v2-list { display:flex; flex-direction:column; gap:6px; margin: 12px 0; }
+.v2-list-row {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:12px; padding: 12px; text-align:left; background:transparent;
+  border:1px solid var(--ui-border, #ccc); border-radius: 8px;
+}
+.v2-list-row button { max-width: 100%; }
+.v2-list-row small { display:block; font-size:.75rem; opacity:.72; }
+.v2-success { border-left:3px solid #208250; padding:8px; }
