@@ -20,5 +20,7 @@ jobs:
         run: npm install --ignore-scripts --no-audit --no-fund
       - name: Check TypeScript
         run: npm run typecheck
+      - name: Test backend-first v2 contract
+        run: node --test tests/backend-first-v2-contracts.test.mjs
       - name: Build Firefox extension and check shared monitoring
         run: npm run build && npm run check:monitoring-source
