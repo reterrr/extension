@@ -115,6 +115,38 @@ export class V2WorkspaceStore {
     } finally { db.close(); }
   }
 
+  /** All-or-nothing local import: either every reviewed draft is saved or none. */
+  async importDrafts(drafts: V2Draft[]): Promise<void> {
+    if (!drafts.length || drafts.some(d => d.workspaceUuid !== this.workspaceUuid || !d.create)) {
+      throw new Error("Import accepts only newly reviewed v2 identities.");
+    }
+    const keys = drafts.map(d => draftKey(this.workspaceUuid, d.identity));
+    if (new Set(keys).size !== keys.length) throw new Error("Duplicate identities in v2 import.");
+    const db = await database();
+    try {
+      const tx = db.transaction([DRAFTS, OUTBOX], "readwrite");
+      const finished = done(tx);
+      try {
+        const queue = await result(tx.objectStore(OUTBOX).getAll()) as V2OutboxEntry[];
+        if (queue.some(row => row.workspaceUuid === this.workspaceUuid && row.status !== "SYNCED")) {
+          throw new Error("Finish the pending v2 request before importing more.");
+        }
+        const items = tx.objectStore(DRAFTS);
+        for (const key of keys) {
+          if (await result(items.get(key))) {
+            throw new Error("v2 identity is already in local View. No rows were imported.");
+          }
+        }
+        for (let i=0; i<drafts.length; i++) items.add(drafts[i], keys[i]);
+        await finished;
+      } catch(e) {
+        tx.abort();
+        await finished.catch(() => undefined);
+        throw e;
+      }
+    } finally { db.close(); }
+  }
+
   async discardDraft(identity: Identity): Promise<void> {
     const db = await database();
     try {
