@@ -69,6 +69,18 @@ export function App() {
         {error && <p className="ui-error">{error}</p>}
       </section>
       <SnapshotViewerOptions />
+
+      <section className="ui-card">
+        <p className="ui-eyebrow">BACKEND-FIRST V2</p>
+        <h2>PostgreSQL workspace (opt-in)</h2>
+        <p className="ui-muted">
+          Separate server-first View, Import and Commit. Requires a newly provisioned
+          workspace and an explicit v2 feature flag; legacy SQLite stays unchanged.
+        </p>
+        <button onClick={() => void browser.tabs.create({
+          url: browser.runtime.getURL("backend-v2.html"),
+        })}>Open backend-first v2 workspace</button>
+      </section>
       <BackendSyncOptions />
     </main>
   );
