@@ -24,6 +24,8 @@ export interface V2Draft {
   values: Record<string, unknown>;
   staged: boolean;
   updatedAt: string;
+  /** Opaque mutation token used for multi-tab compare-and-swap. */
+  mutationId?: string;
 }
 
 export type OutboxStatus = "PENDING" | "RETRYABLE" | "CONFLICT" | "BLOCKED" | "SYNCED";
@@ -94,7 +96,7 @@ export class V2WorkspaceStore {
     } finally { db.close(); }
   }
 
-  async saveDraft(draft: V2Draft): Promise<void> {
+  async saveDraft(draft: V2Draft): Promise<V2Draft> {
     if (draft.workspaceUuid !== this.workspaceUuid) throw new Error("Wrong v2 workspace.");
     const db = await database();
     try {
@@ -105,8 +107,17 @@ export class V2WorkspaceStore {
         if (queue.some(row => row.workspaceUuid === this.workspaceUuid && row.status !== "SYNCED")) {
           throw new Error("A v2 commit needs confirmation or recovery before editing the View.");
         }
-        tx.objectStore(DRAFTS).put(draft, draftKey(this.workspaceUuid, draft.identity));
+        const key = draftKey(this.workspaceUuid, draft.identity);
+        const existing = await result(tx.objectStore(DRAFTS).get(key)) as V2Draft | undefined;
+        if (existing && existing.mutationId !== draft.mutationId) {
+          throw new Error("v2 View changed in another tab. Reload and review.");
+        }
+        const updated = {
+          ...draft, mutationId: crypto.randomUUID(), updatedAt: new Date().toISOString(),
+        };
+        tx.objectStore(DRAFTS).put(updated, key);
         await finished;
+        return updated;
       } catch (error) {
         tx.abort();
         await finished.catch(() => undefined);
@@ -137,7 +148,9 @@ export class V2WorkspaceStore {
             throw new Error("v2 identity is already in local View. No rows were imported.");
           }
         }
-        for (let i=0; i<drafts.length; i++) items.add(drafts[i], keys[i]);
+        for (let i=0; i<drafts.length; i++) items.add({
+          ...drafts[i], mutationId: crypto.randomUUID(),
+        }, keys[i]);
         await finished;
       } catch(e) {
         tx.abort();
@@ -192,7 +205,7 @@ export class V2WorkspaceStore {
         const items = tx.objectStore(DRAFTS);
         for (const draft of drafts) {
           const stored = await result(items.get(draftKey(this.workspaceUuid, draft.identity))) as V2Draft | undefined;
-          if (!stored?.staged || stored.updatedAt !== draft.updatedAt ||
+          if (!stored?.staged || stored.mutationId !== draft.mutationId ||
               stored.workspaceUuid !== this.workspaceUuid) {
             throw new Error("The View was changed in another tab. Refresh before committing.");
           }
