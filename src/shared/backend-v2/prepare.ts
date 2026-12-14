@@ -110,10 +110,13 @@ export function prepareCommitV2(
     for (const [key, raw] of Object.entries(draft.values)) {
       const field = registered.get(key);
       if (!field) throw new Error(kind + "." + key + ": not available in server schema.");
+      const baseline = draft.base?.objectFields[key];
       if (field.readonly || field.definition.system || key.endsWith("_owner")) {
+        // Existing server system values can be present in an edit snapshot.
+        // Leave unchanged values alone; never attempt to write them.
+        if (!draft.create && baseline && !different(raw, baseline.value)) continue;
         throw new Error(kind + "." + key + ": server-managed/read-only field.");
       }
-      const baseline = draft.base?.objectFields[key];
       if (!draft.create && !baseline) throw new Error(kind + "." + key + ": missing original field head.");
       const value = parseValue(raw, field.definition, field, identities, registry);
       if (!draft.create && !different(value, baseline?.value)) continue;
